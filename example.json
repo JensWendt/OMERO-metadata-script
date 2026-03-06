@@ -1,0 +1,43 @@
+{
+"Zeiss Axio Scan.Z1":{
+	"Static":{
+		"Microscope":{
+			"Manufacturer":"Zeiss"
+		},
+		"Objective":{
+			"Manufacturer":"Zeiss"
+		},
+		"Detector":{
+			"Type":"CMOS"
+		}
+	},
+	"Dynamic":{
+		"Microscope":{
+			"Model":"Information|Instrument|Microscope|Name",
+			"SerialNumber":"HardwareSetting|Configuration|Device|SerialNumber #1"
+		},
+		"Objective":{
+			"Multiple":false,
+			"Model":"Information|Instrument|Objective|Name",
+			"NominalMagnification":"Information|Instrument|Objective|NominalMagnification",
+			"LensNA":"Information|Instrument|Objective|LensNA",
+			"Immersion":"Information|Instrument|Objective|Immersion",
+			"WorkingDistance":"Information|Instrument|Objective|WorkingDistance" 
+		},
+		"Detector":{
+			"Multiple":false,
+			"Binning":"Information|Image|Channel|Binning #1",
+			"Model":"Information|Instrument|Detector|Name"
+		},
+		"Channel":{
+			"Multiple":true,
+			"ContrastMethod":"Information|Image|Channel|ContrastMethod #",
+			"ExposureTime":{
+				"Name":"Information|Image|Channel|ExposureTime #",
+				"Formula":"/1000000",
+				"Unit":"ms"
+			}
+		}
+	}
+}
+}
