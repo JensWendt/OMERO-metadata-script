@@ -9,6 +9,12 @@
 		},
 		"Detector":{
 			"Type":"CMOS"
+		},
+		"Channel":{
+			"DeltaT":{
+				"Value":"0",
+				"Unit":"s"
+			}
 		}
 	},
 	"Dynamic":{

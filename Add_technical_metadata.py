@@ -47,6 +47,86 @@ from omero.model.enums import UnitsTime
 # get the config file and parse it as json
 CONFIG_PATH = "/opt/omero/metadata_script_config.json"
 
+MICROSCOPE_ATTRS = {
+    "Manufacturer": "manufacturer",
+    "Model": "model",
+    "Type": "type",
+    "Version": "version",
+    "LotNumber": "lotNumber",
+    "SerialNumber": "serialNumber",
+}
+
+DETECTOR_ATTRS = {
+    "Manufacturer": "manufacturer",
+    "Model": "model",
+    "Type": "type",
+    "Version": "version",
+    "LotNumber": "lotNumber",
+    "SerialNumber": "serialNumber",
+    "Voltage": "voltage",
+    "Gain": "gain",
+    "OffsetValue": "offsetValue",
+    "Zoom": "zoom",
+    "AmplificationGain": "amplificationGain",
+}
+
+OBJECTIVE_ATTRS = {
+    "Manufacturer": "manufacturer",
+    "Model": "model",
+    "Version": "version",
+    "LotNumber": "lotNumber",
+    "SerialNumber": "serialNumber",
+    "LensNA": "lensNA",
+    "NominalMagnification": "nominalMagnification",
+    "CalibratedMagnification": "calibratedMagnification",
+    "Immersion": "immersion",
+    "Correction": "correction",
+    "WorkingDistance": "workingDistance",
+    "Iris": "iris",
+}
+
+LOGICAL_CHANNEL_ATTRS = {
+    "Name": "name",
+    "PinHoleSize": "pinHoleSize",
+    "Illumination": "illumination",
+    "ContrastMethod": "contrastMethod",
+    "ExcitationWavelength": "excitationWave",
+    "EmissionWavelength": "emissionWave",
+    "Fluor": "fluor",
+    "NDFilter": "ndFilter",
+    "SamplesPerPixel": "samplesPerPixel",
+    "AcquisitionMode": "mode",
+    "PockelCellSetting": "pockelCellSetting",
+    "Detector": "detectorSettings",
+}
+
+PLANE_INFO_ATTRS = {
+    "TheZ": "theZ",
+    "TheC": "theC",
+    "TheT": "theT",
+    "DeltaT": "deltaT",
+    "PositionX": "positionX",
+    "PositionY": "positionY",
+    "PositionZ": "positionZ",
+    "ExposureTime": "exposureTime"
+}
+
+
+
+def get_attribute_presence(obj, attr_map):
+    """Return True/False for each config key depending on attribute presence."""
+    return {key: (getattr(obj, attr, None) is not None) for key, attr in attr_map.items()}
+
+
+def empty_attribute_presence(attr_map):
+    """Return False for all known attributes, used for newly created objects."""
+    return {key: False for key in attr_map}
+
+
+def should_update(overwrite, presence_map, key):
+    """Write when overwrite is enabled or when the target attribute is currently empty."""
+    return overwrite or (not presence_map.get(key, False))
+
 
 
 def set_new_metadata(conn, script_params, config):
@@ -62,8 +142,12 @@ def set_new_metadata(conn, script_params, config):
 #############
 # Main Loop #
 #############
-
+    image_counter = 0
+    total_metadata_added = 0
     for image_id in image_ids:
+
+        metadata_added = 0
+
         # get original metadata of the image
         structured_annotations = get_original_metadata(image_id, conn)
 
@@ -73,16 +157,20 @@ def set_new_metadata(conn, script_params, config):
         # merge with static section (failsafe enabled)
         merged_metadata, conflicts = merge_static_dynamic_metadata(config.get("Static", {}),resolved_dynamic)
 
-        # debug
-        print("merged_metadata:\n", merged_metadata)
-
         #start with the instrument which links all together
         image = conn.getObject("Image", image_id)
+
+        # debug
+        print(f"processing image '{image.getName()}', id {image_id}")
+        print(f"  merged metadata for image '{image.getName()}', id {image_id}:\n"
+              , json.dumps(merged_metadata, indent=2, default=str))
+
         # get the InstrumentI object
         instrument = image.getInstrument()._obj
         # if no instrument exists, create a new one
         if not instrument:
             instrument = InstrumentI()
+            print("  no instrument object linked to image, created new one")
 
         ##############
         # Microscope #
@@ -90,52 +178,38 @@ def set_new_metadata(conn, script_params, config):
         existing_metadata = {}
         microscope = instrument.getMicroscope()
         if microscope:
-            existing_metadata = get_existing_microscope_metadata(microscope)
+            existing_metadata = get_attribute_presence(microscope, MICROSCOPE_ATTRS)
         if not microscope:
             microscope = MicroscopeI()
+            print("  no microscope object linked to instrument, created new one")
+            existing_metadata = empty_attribute_presence(MICROSCOPE_ATTRS)
         
-        # simply overwrite everything
-        if overwrite and microscope:
-            for key, value in merged_metadata.get("Microscope", {}).items():
-                if key == "Manufacturer":
-                    microscope.setManufacturer(wrap(value))
-                elif key == "Model":
-                    microscope.setModel(wrap(value))
-                elif key == "Type":
-                    # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                    mtype = query_service.findByQuery("from MicroscopeType as t where lower(t.value) like lower('%s')" % value, None)
-                    microscope.setType(mtype)
-                elif key == "Version":
-                    microscope.setVersion(rint(int(value)))
-                elif key == "LotNumber":
-                    microscope.setLotNumber(wrap(value))
-                elif key == "SerialNumber":
-                    microscope.setSerialNumber(wrap(value))
-                else:
-                    print(f"There is no attribute '{key}' for Microscope in the OME model."
-                        " Please check your configuration file and the OME data model documentation.")
-                    
-        # check if it exists and keep existing values
-        # but fill empty attributes
-        elif not overwrite and microscope:
-            for key, value in merged_metadata.get("Microscope", {}).items():
-                if key == "Manufacturer" and existing_metadata["Manufacturer"] is None:
-                    microscope.setManufacturer(wrap(value))
-                elif key == "Model" and existing_metadata["Model"] is None:
-                    microscope.setModel(wrap(value))
-                elif key == "Type" and existing_metadata["Type"] is None:
-                    # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                    mtype = query_service.findByQuery("from MicroscopeType as t where lower(t.value) like lower('%s')" % value, None)
-                    microscope.setType(mtype)
-                elif key == "Version" and existing_metadata["Version"] is None:
-                    microscope.setVersion(rint(int(value)))
-                elif key == "LotNumber" and existing_metadata["LotNumber"] is None:
-                    microscope.setLotNumber(wrap(value))
-                elif key == "SerialNumber" and existing_metadata["SerialNumber"] is None:
-                    microscope.setSerialNumber(wrap(value))
-                else:
-                    print(f"There is no attribute '{key}' for Microscope in the OME model."
-                        " Please check your configuration file and the OME data model documentation.")
+        for key, value in merged_metadata.get("Microscope", {}).items():
+            if not should_update(overwrite, existing_metadata, key):
+                continue
+            if key == "Manufacturer":
+                microscope.setManufacturer(wrap(value))
+                metadata_added+=1
+            elif key == "Model":
+                microscope.setModel(wrap(value))
+                metadata_added+=1
+            elif key == "Type":
+                # weirdly this seems to be the most elegant/quick way to get the type object from the enums
+                mtype = query_service.findByQuery("from MicroscopeType as t where lower(t.value) like lower('%s')" % value, None)
+                microscope.setType(mtype)
+                metadata_added+=1
+            elif key == "Version":
+                microscope.setVersion(rint(int(value)))
+                metadata_added+=1
+            elif key == "LotNumber":
+                microscope.setLotNumber(wrap(value))
+                metadata_added+=1
+            elif key == "SerialNumber":
+                microscope.setSerialNumber(wrap(value))
+                metadata_added+=1
+            else:
+                print(f"There is no attribute '{key}' for Microscope in the OME model."
+                    " Please check your configuration file and the OME data model documentation.")
         # save the (changed) microscope
         microscope = update_service.saveAndReturnObject(microscope)
         # link it to the instrument
@@ -151,70 +225,54 @@ def set_new_metadata(conn, script_params, config):
             if len(detectors) > 1:
                 print(f"Warning: More than one detector found for image {image_id}."
                       " The script will (for now) only update the first one.")
-                # for detector in detectors:
-                #     existing_metadata[detector.name] = get_existing_detector_metadata(detector)
             detectors_exist = True
             detector = detectors[0]
-            existing_metadata = get_existing_detector_metadata(detector)
+            existing_metadata = get_attribute_presence(detector, DETECTOR_ATTRS)
         if not detectors:
             # for now just assume one Detector
             detector = DetectorI()
+            print("  no detector object linked to instrument, created new one")
+            existing_metadata = empty_attribute_presence(DETECTOR_ATTRS)
 
-        # simply overwrite everything
-        if overwrite and detector:
-            for key, value in merged_metadata.get("Detector", {}).items():
-                if key == "Manufacturer":
-                    detector.setManufacturer(wrap(value))
-                elif key == "Model":
-                    detector.setModel(wrap(value))
-                elif key == "Type":
-                    # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                    dtype = query_service.findByQuery("from DetectorType as t where lower(t.value) like lower('%s')" % value, None)
-                    detector.setType(dtype)
-                elif key == "Version":
-                    detector.setVersion(rint(int(value)))
-                elif key == "LotNumber":
-                    detector.setLotNumber(wrap(value))
-                elif key == "SerialNumber":
-                    detector.setSerialNumber(wrap(value))
-                elif key == "Voltage":
-                    detector.setVoltage(rdouble(float(value)))
-                elif key == "Gain":
-                    detector.setGain(rdouble(float(value)))
-                elif key == "OffsetValue":
-                    detector.setOffsetValue(rdouble(float(value)))
-                    detector.setZoom(rdouble(float(value)))
-                elif key == "AmplificationGain":
-                    detector.setAmplificationGain(rdouble(float(value)))
-
-        # check if it exists and keep existing values
-        # but fill empty attributes
-        elif not overwrite and detector:
-            for key, value in merged_metadata.get("Detector", {}).items():
-                if key == "Manufacturer" and existing_metadata["Manufacturer"] is None:
-                    detector.setManufacturer(wrap(value))
-                elif key == "Model" and existing_metadata["Model"] is None:
-                    detector.setModel(wrap(value))
-                elif key == "Type" and existing_metadata["Type"] is None:
-                    # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                    dtype = query_service.findByQuery("from DetectorType as t where lower(t.value) like lower('%s')" % value, None)
-                    detector.setType(dtype)
-                elif key == "Version" and existing_metadata["Version"] is None:
-                    detector.setVersion(rint(int(value)))
-                elif key == "LotNumber" and existing_metadata["LotNumber"] is None:
-                    detector.setLotNumber(wrap(value))
-                elif key == "SerialNumber" and existing_metadata["SerialNumber"] is None:
-                    detector.setSerialNumber(wrap(value))
-                elif key == "Voltage" and existing_metadata["Voltage"] is None:
-                    detector.setVoltage(rdouble(float(value)))
-                elif key == "Gain" and existing_metadata["Gain"] is None:
-                    detector.setGain(rdouble(float(value)))
-                elif key == "OffsetValue" and existing_metadata["OffsetValue"] is None:
-                    detector.setOffsetValue(rdouble(float(value)))
-                elif key == "Zoom" and existing_metadata["Zoom"] is None:
-                    detector.setZoom(rdouble(float(value)))
-                elif key == "AmplificationGain" and existing_metadata["AmplificationGain"] is None:
-                    detector.setAmplificationGain(rdouble(float(value)))
+        for key, value in merged_metadata.get("Detector", {}).items():
+            if not should_update(overwrite, existing_metadata, key):
+                continue
+            if key == "Manufacturer":
+                detector.setManufacturer(wrap(value))
+                metadata_added+=1
+            elif key == "Model":
+                detector.setModel(wrap(value))
+                metadata_added+=1
+            elif key == "Type":
+                # weirdly this seems to be the most elegant/quick way to get the type object from the enums
+                dtype = query_service.findByQuery("from DetectorType as t where lower(t.value) like lower('%s')" % value, None)
+                detector.setType(dtype)
+                metadata_added+=1
+            elif key == "Version":
+                detector.setVersion(rint(int(value)))
+                metadata_added+=1
+            elif key == "LotNumber":
+                detector.setLotNumber(wrap(value))
+                metadata_added+=1
+            elif key == "SerialNumber":
+                detector.setSerialNumber(wrap(value))
+                metadata_added+=1
+            elif key == "Voltage":
+                detector.setVoltage(rdouble(float(value)))
+                metadata_added+=1
+            elif key == "Gain":
+                detector.setGain(rdouble(float(value)))
+                metadata_added+=1
+            elif key == "OffsetValue":
+                detector.setOffsetValue(rdouble(float(value)))
+                detector.setZoom(rdouble(float(value)))
+                metadata_added+=1
+            elif key == "Zoom":
+                detector.setZoom(rdouble(float(value)))
+                metadata_added+=1
+            elif key == "AmplificationGain":
+                detector.setAmplificationGain(rdouble(float(value)))
+                metadata_added+=1
 
         # save the (possible) changes
         detector = update_service.saveAndReturnObject(detector)
@@ -235,88 +293,62 @@ def set_new_metadata(conn, script_params, config):
             if len(objectives) > 1:
                 print(f"Warning: More than one objective found for image {image_id}."
                       " The script will (for now) only update the first one.")
-            # for objective in objectives:
-            #     existing_metadata[objective.name] = get_existing_objective_metadata(objective)
             objectives_exist = True
             objective = objectives[0]
-            existing_metadata = get_existing_objective_metadata(objectives[0])
+            existing_metadata = get_attribute_presence(objectives[0], OBJECTIVE_ATTRS)
         if not objectives:
             objectives_exist = False
             # for now just assume one Objective
             objective = ObjectiveI()
+            print("  no objective object linked to instrument, created new one")
+            existing_metadata = empty_attribute_presence(OBJECTIVE_ATTRS)
 
-        # simply overwrite everything
-        if overwrite and objective:
-            for key, value in merged_metadata.get("Objective", {}).items():
-                if key == "Manufacturer" :
-                    objective.setManufacturer(wrap(value))
-                elif key == "Model":
-                    objective.setModel(wrap(value))
-                elif key == "Version":
-                    objective.setVersion(rint(int(value)))
-                elif key == "LotNumber":
-                    objective.setLotNumber(wrap(value))
-                elif key == "SerialNumber":
-                    objective.setSerialNumber(wrap(value))
-                elif key == "LensNA":
-                    objective.setLensNA(rdouble(float(value)))
-                elif key == "NominalMagnification":
-                    objective.setNominalMagnification(rdouble(float(value)))
-                elif key == "CalibratedMagnification":
-                    objective.setCalibratedMagnification(rdouble(float(value)))
-                elif key == "Immersion":
-                    # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                    immersion = query_service.findByQuery("from Immersion as i where lower(i.value) like lower('%s')" % value, None)
-                    objective.setImmersion(immersion)
-                elif key == "Correction":
-                    # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                    correction = query_service.findByQuery("from Correction as c where lower(c.value) like lower('%s')" % value, None)
-                    objective.setCorrection(correction)
-                elif key == "WorkingDistance":
-                    wd = LengthI()
-                    wd.setValue(float(value))
-                    wd.setUnit(UnitsLength.MICROMETER)
-                    # debug
-                    print("WorkingDistance_Length:  ", wd)
-                    objective.setWorkingDistance(wd)
-                elif key == "Iris":
-                    objective.setIris(wrap(value))
-
-        # check if it exists and keep existing values
-        # but fill empty attributes
-        elif not overwrite and objective:
-            for key, value in merged_metadata.get("Objective", {}).items():
-                if key == "Manufacturer" and existing_metadata["Manufacturer"] is None:
-                    objective.setManufacturer(wrap(value))
-                elif key == "Model" and existing_metadata["Model"] is None:
-                    objective.setModel(wrap(value))
-                elif key == "Version" and existing_metadata["Version"] is None:
-                    objective.setVersion(rint(int(value)))
-                elif key == "LotNumber" and existing_metadata["LotNumber"] is None:
-                    objective.setLotNumber(wrap(value))
-                elif key == "SerialNumber" and existing_metadata["SerialNumber"] is None:
-                    objective.setSerialNumber(wrap(value))
-                elif key == "LensNA" and existing_metadata["LensNA"] is None:
-                    objective.setLensNA(rdouble(float(value)))
-                elif key == "NominalMagnification" and existing_metadata["NominalMagnification"] is None:
-                    objective.setNominalMagnification(rdouble(float(value)))
-                elif key == "CalibratedMagnification" and existing_metadata["CalibratedMagnification"] is None:
-                    objective.setCalibratedMagnification(rdouble(float(value)))
-                elif key == "Immersion" and existing_metadata["Immersion"] is None:
-                    # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                    immersion = query_service.findByQuery("from Immersion as i where lower(i.value) like lower('%s')" % value, None)
-                    objective.setImmersion(immersion)
-                elif key == "Correction" and existing_metadata["Correction"] is None:
-                    # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                    correction = query_service.findByQuery("from Correction as c where lower(c.value) like lower('%s')" % value, None)
-                    objective.setCorrection(correction)
-                elif key == "WorkingDistance" and existing_metadata["WorkingDistance"] is None:
-                    wd = LengthI()
-                    wd.setValue(float(value))
-                    wd.setUnit(UnitsLength.MICROMETER)
-                    objective.setWorkingDistance(wd)
-                elif key == "Iris" and existing_metadata["Iris"] is None:
-                    objective.setIris(wrap(value))
+        for key, value in merged_metadata.get("Objective", {}).items():
+            if not should_update(overwrite, existing_metadata, key):
+                continue
+            if key == "Manufacturer" :
+                objective.setManufacturer(wrap(value))
+                metadata_added+=1
+            elif key == "Model":
+                objective.setModel(wrap(value))
+                metadata_added+=1
+            elif key == "Version":
+                objective.setVersion(rint(int(value)))
+                metadata_added+=1
+            elif key == "LotNumber":
+                objective.setLotNumber(wrap(value))
+                metadata_added+=1
+            elif key == "SerialNumber":
+                objective.setSerialNumber(wrap(value))
+                metadata_added+=1
+            elif key == "LensNA":
+                objective.setLensNA(rdouble(float(value)))
+                metadata_added+=1
+            elif key == "NominalMagnification":
+                objective.setNominalMagnification(rdouble(float(value)))
+                metadata_added+=1
+            elif key == "CalibratedMagnification":
+                objective.setCalibratedMagnification(rdouble(float(value)))
+                metadata_added+=1
+            elif key == "Immersion":
+                # weirdly this seems to be the most elegant/quick way to get the type object from the enums
+                immersion = query_service.findByQuery("from Immersion as i where lower(i.value) like lower('%s')" % value, None)
+                objective.setImmersion(immersion)
+                metadata_added+=1
+            elif key == "Correction":
+                # weirdly this seems to be the most elegant/quick way to get the type object from the enums
+                correction = query_service.findByQuery("from Correction as c where lower(c.value) like lower('%s')" % value, None)
+                objective.setCorrection(correction)
+                metadata_added+=1
+            elif key == "WorkingDistance":
+                wd = LengthI()
+                wd.setValue(float(value))
+                wd.setUnit(UnitsLength.MICROMETER)
+                objective.setWorkingDistance(wd)
+                metadata_added+=1
+            elif key == "Iris":
+                objective.setIris(wrap(value))
+                metadata_added+=1
 
         if objectives_exist:
             # replace the first objective of the array with the new one
@@ -351,134 +383,82 @@ def set_new_metadata(conn, script_params, config):
         for i, channel in enumerate(channels):
             logical_channel = channel._obj.getLogicalChannel()
             existing_metadata = {}
-            existing_metadata = get_existing_logicalChannel_metadata(logical_channel)
+            existing_metadata = get_attribute_presence(logical_channel, LOGICAL_CHANNEL_ATTRS)
             # we assume that there has to be a logical channel for each channel
-            # simply overwrite everything
-            if overwrite :
-                ch = merged_metadata["Channel"][i]
-                for key, value in ch.items():
-                    if key == "Name":
-                        logical_channel.setName(wrap(value))
-                    elif key == "PinHoleSize":
-                        pin_hole_size = LengthI()
-                        pin_hole_size.value = float(value)
-                        pin_hole_size.unit = UnitsLength.MICROMETER
-                        logical_channel.setPinHoleSize(pin_hole_size)
-                    elif key == "Illumination":
-                        illumination = query_service.findByQuery("from Illumination as i where lower(i.value) like lower('%s')" % value, None)
-                        logical_channel.setContrastMethod(illumination)
-                    elif key == "ContrastMethod":
-                        contrast_method = query_service.findByQuery("from ContrastMethod as c where lower(c.value) like lower('%s')" % value, None)
-                        logical_channel.setContrastMethod(contrast_method)
-                    elif key == "ExcitationWavelength":
-                        excitation_wavelength = LengthI()
-                        excitation_wavelength.value = float(value)
-                        excitation_wavelength.unit = UnitsLength.NANOMETER
-                        logical_channel.setExcitationWave(excitation_wavelength)
-                    elif key == "EmissionWavelength":
-                        emission_wavelength = LengthI()
-                        emission_wavelength.value = float(value)
-                        emission_wavelength.unit = UnitsLength.NANOMETER
-                        logical_channel.setEmissionWave(emission_wavelength)
-                    elif key == "Fluor":
-                        logical_channel.setFluor(wrap(value))
-                    elif key == "NDFilter":
-                        logical_channel.setNdFilter(rdouble(float(value)))
-                    elif key == "SamplesPerPixel":
-                        logical_channel.setSamplesPerPixel(rint(int(value)))
-                    elif key == "AcquisitionMode":
-                        acquisition_mode = query_service.findByQuery("from AcquisitionMode as a where lower(a.value) like lower('%s')" % value, None)
-                        logical_channel.setAcquisitionMode(acquisition_mode)
-                    elif key == "PockelCellSetting":
-                        logical_channel.setPockelCellSetting(rint(int(value)))
-                    # link the correct detector to the channel
-                    elif key == "Detector":
-                        # for now just simply select the first (modified above) detector for all channels
-                        detectors = instrument.copyDetector()
-                        detector = detectors[0]
-                        detector_settings = DetectorSettingsI()
-                        detector_settings.setDetector(detector)
-                        logical_channel.setDetectorSettings(detector_settings)
-                    elif key == "LightPath":
-                        # not sure how to link this properly yet
-                        pass
-                    elif key == "PhotometricInterpretation":
-                        # not sure how to link this properly yet
-                        pass
-                        pass
-                    elif key == "LightSourceSettings":
-                        # not sure how to link this properly yet
-                        pass
-                    elif key == "FilterSet":
-                        # not sure how to link this properly yet
-                        pass
-                    elif key == "OTF":
-                        # not sure how to link this properly yet
-                        pass
-                
-            # check if it exists and keep existing values
-            # but fill empty attributes
-            elif not overwrite:
-                ch = merged_metadata["Channel"][i]
-                for key, value in ch.items():
-                    if key == "Name" and existing_metadata["Name"] is None:
-                        logical_channel.setName(wrap(value))
-                    elif key == "PinHoleSize" and existing_metadata["PinHoleSize"] is None:
-                        pin_hole_size = LengthI()
-                        pin_hole_size.value = float(value)
-                        pin_hole_size.unit = UnitsLength.MICROMETER
-                        logical_channel.setPinHoleSize(pin_hole_size)
-                    elif key == "Illumination" and existing_metadata["Illumination"] is None:
-                        illumination = query_service.findByQuery("from Illumination as i where lower(i.value) like lower('%s')" % value, None)
-                        logical_channel.setContrastMethod(illumination)
-                    elif key == "ContrastMethod" and existing_metadata["ContrastMethod"] is None:
-                        contrast_method = query_service.findByQuery("from ContrastMethod as c where lower(c.value) like lower('%s')" % value, None)
-                        logical_channel.setContrastMethod(contrast_method)
-                    elif key == "ExcitationWavelength" and existing_metadata["ExcitationWavelength"] is None:
-                        excitation_wavelength = LengthI()
-                        excitation_wavelength.value = float(value)
-                        excitation_wavelength.unit = UnitsLength.NANOMETER
-                        logical_channel.setExcitationWave(excitation_wavelength)
-                    elif key == "EmissionWavelength" and existing_metadata["EmissionWavelength"] is None:
-                        emission_wavelength = LengthI()
-                        emission_wavelength.value = float(value)
-                        emission_wavelength.unit = UnitsLength.NANOMETER
-                        logical_channel.setEmissionWave(emission_wavelength)
-                    elif key == "Fluor" and existing_metadata["Fluor"] is None:
-                        logical_channel.setFluor(wrap(value))
-                    elif key == "NDFilter" and existing_metadata["NDFilter"] is None:
-                        logical_channel.setNdFilter(rdouble(float(value)))
-                    elif key == "SamplesPerPixel" and existing_metadata["SamplesPerPixel"] is None:
-                        logical_channel.setSamplesPerPixel(rint(int(value)))
-                    elif key == "AcquisitionMode" and existing_metadata["AcquisitionMode"] is None:
-                        acquisition_mode = query_service.findByQuery("from AcquisitionMode as a where lower(a.value) like lower('%s')" % value, None)
-                        logical_channel.setAcquisitionMode(acquisition_mode)
-                    elif key == "PockelCellSetting" and existing_metadata["PockelCellSetting"] is None:
-                        logical_channel.setPockelCellSetting(rint(int(value)))
-                    # link the correct detector to the channel
-                    elif key == "Detector" and existing_metadata["Detector"] is None:
-                        # for now just simply select the first (modified above) detector for all channels
-                        detectors = instrument.copyDetector()
-                        detector = detectors[0]
-                        detector_settings = DetectorSettingsI()
-                        detector_settings.setDetector(detector)
-                        logical_channel.setDetectorSettings(detector_settings)
-                    elif key == "LightPath":
-                        # not sure how to link this properly yet
-                        pass
-                    elif key == "PhotometricInterpretation":
-                        # not sure how to link this properly yet
-                        pass
-                        pass
-                    elif key == "LightSourceSettings":
-                        # not sure how to link this properly yet
-                        pass
-                    elif key == "FilterSet":
-                        # not sure how to link this properly yet
-                        pass
-                    elif key == "OTF":
-                        # not sure how to link this properly yet
-                        pass
+            ch = merged_metadata["Channel"][i]
+            for key, value in ch.items():
+                if not should_update(overwrite, existing_metadata, key):
+                    continue
+                if key == "Name":
+                    logical_channel.setName(wrap(value))
+                    metadata_added+=1
+                elif key == "PinHoleSize":
+                    pin_hole_size = LengthI()
+                    pin_hole_size.value = float(value)
+                    pin_hole_size.unit = UnitsLength.MICROMETER
+                    logical_channel.setPinHoleSize(pin_hole_size)
+                    metadata_added+=1
+                elif key == "Illumination":
+                    illumination = query_service.findByQuery("from Illumination as i where lower(i.value) like lower('%s')" % value, None)
+                    logical_channel.setContrastMethod(illumination)
+                    metadata_added+=1
+                elif key == "ContrastMethod":
+                    contrast_method = query_service.findByQuery("from ContrastMethod as c where lower(c.value) like lower('%s')" % value, None)
+                    logical_channel.setContrastMethod(contrast_method)
+                    metadata_added+=1
+                elif key == "ExcitationWavelength":
+                    excitation_wavelength = LengthI()
+                    excitation_wavelength.value = float(value)
+                    excitation_wavelength.unit = UnitsLength.NANOMETER
+                    logical_channel.setExcitationWave(excitation_wavelength)
+                    metadata_added+=1
+                elif key == "EmissionWavelength":
+                    emission_wavelength = LengthI()
+                    emission_wavelength.value = float(value)
+                    emission_wavelength.unit = UnitsLength.NANOMETER
+                    logical_channel.setEmissionWave(emission_wavelength)
+                    metadata_added+=1
+                elif key == "Fluor":
+                    logical_channel.setFluor(wrap(value))
+                    metadata_added+=1
+                elif key == "NDFilter":
+                    logical_channel.setNdFilter(rdouble(float(value)))
+                    metadata_added+=1
+                elif key == "SamplesPerPixel":
+                    logical_channel.setSamplesPerPixel(rint(int(value)))
+                    metadata_added+=1
+                elif key == "AcquisitionMode":
+                    acquisition_mode = query_service.findByQuery("from AcquisitionMode as a where lower(a.value) like lower('%s')" % value, None)
+                    logical_channel.setAcquisitionMode(acquisition_mode)
+                    metadata_added+=1
+                elif key == "PockelCellSetting":
+                    logical_channel.setPockelCellSetting(rint(int(value)))
+                    metadata_added+=1
+                # link the correct detector to the channel
+                elif key == "Detector":
+                    # for now just simply select the first (modified above) detector for all channels
+                    detectors = instrument.copyDetector()
+                    detector = detectors[0]
+                    detector_settings = DetectorSettingsI()
+                    detector_settings.setDetector(detector)
+                    logical_channel.setDetectorSettings(detector_settings)
+                    metadata_added+=1
+                elif key == "LightPath":
+                    # not sure how to link this properly yet
+                    pass
+                elif key == "PhotometricInterpretation":
+                    # not sure how to link this properly yet
+                    pass
+                    pass
+                elif key == "LightSourceSettings":
+                    # not sure how to link this properly yet
+                    pass
+                elif key == "FilterSet":
+                    # not sure how to link this properly yet
+                    pass
+                elif key == "OTF":
+                    # not sure how to link this properly yet
+                    pass
 
             # save the changes to the logical channel
             update_service.saveObject(logical_channel)
@@ -495,7 +475,7 @@ def set_new_metadata(conn, script_params, config):
         # this would enable the Query across groups
         # but should not be necessary for the script
         #conn.SERVICE_OPTS.setOmeroGroup(-1)
-        query = f"SELECT p FROM Image i JOIN i.pixels p JOIN FETCH p.planeInfo pi WHERE i.id = :id"
+        query = "SELECT p FROM Image i JOIN i.pixels p JOIN FETCH p.planeInfo pi WHERE i.id = :id"
         pixels= query_service.findAllByQuery(query, params)        
         # query returns empty list if no PlaneInfo exists
 
@@ -506,10 +486,12 @@ def set_new_metadata(conn, script_params, config):
             for i, channel in enumerate(merged_metadata.get("Channel", [])):
                 # create new PlaneInfo for each channel and set ExposureTime
                 plane_info = omero.model.PlaneInfoI()
+                print("  no planeInfo object linked to pixels, created new one")
                 time_span = channel.get("ExposureTime", {}).get("value", None)
                 time_unit = find_time_unit(channel.get("ExposureTime", {}).get("unit", None))
                 exposure_time = omero.model.TimeI(time_span, time_unit)
                 plane_info.setExposureTime(exposure_time)
+                metadata_added+=1
                 # save each new PlaneInfo object and link it to the Pixels
                 plane_info = update_service.saveObjectandReturn(plane_info)
                 pixels.addPlaneInfo(plane_info)
@@ -525,6 +507,7 @@ def set_new_metadata(conn, script_params, config):
                 time_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("unit", None))
                 exposure_time = omero.model.TimeI(time_span, time_unit)
                 plane_info.setExposureTime(exposure_time)
+                metadata_added+=1
                 # remove deltaT per special request
                 plane_info.setDeltaT(None)
                 # or maybe
@@ -537,9 +520,14 @@ def set_new_metadata(conn, script_params, config):
         else:
             print(f"Something went wrong with image '{image_id}', "
                   "there are more than one Pixels objects linked to the image.")
+        
+        # add to the counters
+        if metadata_added > 0:
+            image_counter+=1
+            total_metadata_added+=metadata_added
     # compose return message
     message = "DONE"
-    return message
+    return message, image_counter, total_metadata_added
 
 def get_image_ids(conn, script_params):
     """
@@ -564,66 +552,6 @@ def get_image_ids(conn, script_params):
                 for image in dataset.listChildren():
                     image_ids.append(image.getId())
     return image_ids
-
-
-def get_existing_microscope_metadata(microscope):
-    # under the assumption we deal with MicroscopeI objects
-    existing_metadata = {}
-    existing_metadata["Manufacturer"] = microscope.manufacturer if microscope.manufacturer else None
-    existing_metadata["Model"] = microscope.model if microscope.model else None
-    existing_metadata["Type"] = microscope.type if microscope.type else None
-    existing_metadata["Version"] = microscope.version if microscope.version else None
-    existing_metadata["LotNumber"] = microscope.lotNumber if microscope.lotNumber else None
-    existing_metadata["SerialNumber"] = microscope.serialNumber if microscope.serialNumber else None
-    return existing_metadata
-
-def get_existing_detector_metadata(detector):
-    # under the assumption we deal with DetectorI objects
-    existing_metadata = {}
-    existing_metadata["Manufacturer"] = detector.manufacturer if detector.manufacturer else None
-    existing_metadata["Model"] = detector.model if detector.model else None
-    existing_metadata["Type"] = detector.type if detector.type else None
-    existing_metadata["Version"] = detector.version if detector.version else None
-    existing_metadata["LotNumber"] = detector.lotNumber if detector.lotNumber else None
-    existing_metadata["SerialNumber"] = detector.serialNumber if detector.serialNumber else None
-    existing_metadata["Voltage"] = detector.voltage if detector.voltage else None
-    existing_metadata["Gain"] = detector.gain if detector.gain else None
-    existing_metadata["OffsetValue"] = detector.offsetValue if detector.offsetValue else None
-    existing_metadata["Zoom"] = detector.zoom if detector.zoom else None
-    existing_metadata["AmplificationGain"] = detector.amplificationGain if detector.amplificationGain else None
-    return existing_metadata
-
-def get_existing_objective_metadata(objective):
-    # under the assumption we deal with ObjectiveI objects
-    existing_metadata = {}
-    existing_metadata["Manufacturer"] = objective.manufacturer if objective.manufacturer else None
-    existing_metadata["Model"] = objective.model if objective.model else None
-    existing_metadata["Version"] = objective.version if objective.version else None
-    existing_metadata["LotNumber"] = objective.lotNumber if objective.lotNumber else None
-    existing_metadata["SerialNumber"] = objective.serialNumber if objective.serialNumber else None
-    existing_metadata["LensNA"] = objective.lensNA if objective.lensNA else None
-    existing_metadata["NominalMagnification"] = objective.nominalMagnification if objective.nominalMagnification else None
-    existing_metadata["CalibratedMagnification"] = objective.calibratedMagnification if objective.calibratedMagnification else None
-    existing_metadata["Immersion"] = objective.immersion if objective.immersion else None
-    existing_metadata["Correction"] = objective.correction if objective.correction else None
-    existing_metadata["WorkingDistance"] = objective.workingDistance if objective.workingDistance else None
-    existing_metadata["Iris"] = objective.iris if objective.iris else None
-    return existing_metadata
-
-def get_existing_logicalChannel_metadata(logical_channel):
-    existing_metadata = {}
-    existing_metadata["Name"] = logical_channel.name if logical_channel.name else None
-    existing_metadata["PinHoleSize"] = logical_channel.pinHoleSize if logical_channel.pinHoleSize else None
-    existing_metadata["Illumination"] = logical_channel.illumination if logical_channel.illumination else None
-    existing_metadata["ContrastMethod"] = logical_channel.contrastMethod if logical_channel.contrastMethod else None
-    existing_metadata["ExcitationWavelength"] = logical_channel.excitationWave if logical_channel.excitationWave else None
-    existing_metadata["EmissionWavelength"] = logical_channel.emissionWave if logical_channel.emissionWave else None
-    existing_metadata["Fluor"] = logical_channel.fluor if logical_channel.fluor else None
-    existing_metadata["NDFilter"] = logical_channel.ndFilter if logical_channel.ndFilter else None
-    existing_metadata["SamplesPerPixel"] = logical_channel.samplesPerPixel if logical_channel.samplesPerPixel else None
-    existing_metadata["AcquisitionMode"] = logical_channel.mode if logical_channel.mode else None
-    existing_metadata["PockelCellSetting"] = logical_channel.pockelCellSetting if logical_channel.pockelCellSetting else None
-    existing_metadata["Detector"] = logical_channel.detectorSettings if logical_channel.detectorSettings else None
 
 def get_original_metadata(image_id, conn):
     """
@@ -940,6 +868,8 @@ def run_script():
     try:
         # get the script parameters 
         script_params = client.getInputs(unwrap=True)
+        print(f"script parameters:\n{json.dumps(script_params, indent=2)}"
+              "\n######################\n")
 
         # wrap client to use the Blitz Gateway
         conn = BlitzGateway(client_obj=client)
@@ -948,7 +878,12 @@ def run_script():
         microscope =  config_json[script_params["Specification"]]
 
         # call the main function to add technical metadata to the images
-        message = set_new_metadata(conn, script_params, microscope)
+        message, image_counter, total_metadata_added = set_new_metadata(conn, script_params, microscope)
+
+        if script_params["Overwrite_existing_technical_metadata"]:
+            message += f"\nModified technical metadata for {image_counter} images, overwritten or added {total_metadata_added} metadata attributes."
+        else:
+            message += f"\nAdded {total_metadata_added} metadata attributes to {image_counter} images (only previously empty attributes)."
 
         client.setOutput("Message", rstring(message))
         # if new_obj:
@@ -968,5 +903,6 @@ if __name__ == "__main__":
 # - proper matching logic for detectors and channels
 # - refactor match_dynamic_metadata to just print keys it didnt find, omit the missing_keys return
 # - check logic for unnecessary savings of objects
-# - use lambda for get_existing_XXX_metadata functions
 # - check how to order of detectors/objectives/etc. is determined while GETTING and SETTING
+# - come up with a logic to not dynamically/statically SET values but REMOVE them (DeltaT for example)
+# - with DeltaT as example come up with logic for Units --> "Value":"02", "Unit":"s"
