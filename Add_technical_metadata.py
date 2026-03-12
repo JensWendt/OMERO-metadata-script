@@ -38,8 +38,8 @@ import omero
 
 # special imports
 from omero.rtypes import rint, rlong, rstring, robject, rfloat, rdouble, wrap
-from omero.model import InstrumentI, MicroscopeI, ObjectiveI, ObjectiveSettingsI \
-    , LengthI, DetectorI, DetectorSettingsI
+from omero.model import InstrumentI, MicroscopeI, ObjectiveI, TransmittanceRangeI, ObjectiveSettingsI \
+    , LengthI, DetectorI, DetectorSettingsI, FilterI, FilterSetI, LightPathI
 from omero.model.enums import UnitsLength
 from omero.model.enums import UnitsTime
 
@@ -111,28 +111,32 @@ PLANE_INFO_ATTRS = {
     "ExposureTime": "exposureTime"
 }
 
+FILTER_ATTRS = {
+    "Manufacturer": "manufacturer",
+    "Model": "model",
+    "LotNumber": "lotNumber",
+    "SerialNumber": "serialNumber",
+    "FilterWheel": "filterWheel",
+    "Type": "type",
+    "TransmittanceRange": "transmittanceRange"
+}
 
-
-def get_attribute_presence(obj, attr_map):
-    """Return True/False for each config key depending on attribute presence."""
-    return {key: (getattr(obj, attr, None) is not None) for key, attr in attr_map.items()}
-
-
-def empty_attribute_presence(attr_map):
-    """Return False for all known attributes, used for newly created objects."""
-    return {key: False for key in attr_map}
-
-
-def should_update(overwrite, presence_map, key):
-    """Write when overwrite is enabled or when the target attribute is currently empty."""
-    return overwrite or (not presence_map.get(key, False))
-
+FILTER_SET_ATTRS = {
+    "Manufacturer": "manufacturer",
+    "Model": "model",
+    "LotNumber": "lotNumber",
+    "SerialNumber": "serialNumber",
+    "ExcitationFilter": "excitationFilterLinkSeq",
+    "EmissionFilter": "emissionFilterLinkSeq",
+    "Dichroic": "dichroic"
+}
 
 
 def set_new_metadata(conn, script_params, config):
 
+    # get the services
     update_service = conn.getUpdateService()
-    #types_service = conn.getTypesService()
+    types_service = conn.getTypesService()
     query_service = conn.getQueryService()
     overwrite = script_params["Overwrite_existing_technical_metadata"]
 
@@ -175,203 +179,436 @@ def set_new_metadata(conn, script_params, config):
         ##############
         # Microscope #
         ##############
-        existing_metadata = {}
-        microscope = instrument.getMicroscope()
-        if microscope:
-            existing_metadata = get_attribute_presence(microscope, MICROSCOPE_ATTRS)
-        if not microscope:
-            microscope = MicroscopeI()
-            print("  no microscope object linked to instrument, created new one")
-            existing_metadata = empty_attribute_presence(MICROSCOPE_ATTRS)
-        
-        for key, value in merged_metadata.get("Microscope", {}).items():
-            if not should_update(overwrite, existing_metadata, key):
-                continue
-            if key == "Manufacturer":
-                microscope.setManufacturer(wrap(value))
-                metadata_added+=1
-            elif key == "Model":
-                microscope.setModel(wrap(value))
-                metadata_added+=1
-            elif key == "Type":
-                # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                mtype = query_service.findByQuery("from MicroscopeType as t where lower(t.value) like lower('%s')" % value, None)
-                microscope.setType(mtype)
-                metadata_added+=1
-            elif key == "Version":
-                microscope.setVersion(rint(int(value)))
-                metadata_added+=1
-            elif key == "LotNumber":
-                microscope.setLotNumber(wrap(value))
-                metadata_added+=1
-            elif key == "SerialNumber":
-                microscope.setSerialNumber(wrap(value))
-                metadata_added+=1
-            else:
-                print(f"There is no attribute '{key}' for Microscope in the OME model."
-                    " Please check your configuration file and the OME data model documentation.")
-        # save the (changed) microscope
-        microscope = update_service.saveAndReturnObject(microscope)
-        # link it to the instrument
-        instrument.setMicroscope(microscope)
+
+        # check if we need to touch the Microscope at all
+        if "Microscope" in merged_metadata:
+            existing_metadata = {}
+            microscope = instrument.getMicroscope()
+            if microscope:
+                existing_metadata = get_attribute_presence(microscope, MICROSCOPE_ATTRS)
+            if not microscope:
+                microscope = MicroscopeI()
+                print("  no microscope object linked to instrument, created new one")
+                existing_metadata = empty_attribute_presence(MICROSCOPE_ATTRS)
+            
+            for key, value in merged_metadata.get("Microscope", {}).items():
+                if not should_update(overwrite, existing_metadata, key):
+                    continue
+                if key == "Manufacturer":
+                    microscope.setManufacturer(wrap(value))
+                    metadata_added+=1
+                elif key == "Model":
+                    microscope.setModel(wrap(value))
+                    metadata_added+=1
+                elif key == "Type":
+                    mtype = types_service.getEnumeration("MicroscopeType", value)
+                    microscope.setType(mtype)
+                    metadata_added+=1
+                elif key == "Version":
+                    microscope.setVersion(rint(int(value)))
+                    metadata_added+=1
+                elif key == "LotNumber":
+                    microscope.setLotNumber(wrap(value))
+                    metadata_added+=1
+                elif key == "SerialNumber":
+                    microscope.setSerialNumber(wrap(value))
+                    metadata_added+=1
+                else:
+                    print(f"There is no attribute '{key}' for Microscope in the OME model."
+                        " Please check your configuration file and the OME data model documentation.")
+            # save the (changed) microscope
+            microscope = update_service.saveAndReturnObject(microscope)
+            # link it to the instrument
+            instrument.setMicroscope(microscope)
 
         ##############
         # Detectors  #
         ##############
-        detectors = instrument.copyDetector()
-        existing_metadata = {}
-        detectors_exist = False
-        if detectors:
-            if len(detectors) > 1:
-                print(f"Warning: More than one detector found for image {image_id}."
-                      " The script will (for now) only update the first one.")
-            detectors_exist = True
-            detector = detectors[0]
-            existing_metadata = get_attribute_presence(detector, DETECTOR_ATTRS)
-        if not detectors:
-            # for now just assume one Detector
-            detector = DetectorI()
-            print("  no detector object linked to instrument, created new one")
-            existing_metadata = empty_attribute_presence(DETECTOR_ATTRS)
 
-        for key, value in merged_metadata.get("Detector", {}).items():
-            if not should_update(overwrite, existing_metadata, key):
-                continue
-            if key == "Manufacturer":
-                detector.setManufacturer(wrap(value))
-                metadata_added+=1
-            elif key == "Model":
-                detector.setModel(wrap(value))
-                metadata_added+=1
-            elif key == "Type":
-                # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                dtype = query_service.findByQuery("from DetectorType as t where lower(t.value) like lower('%s')" % value, None)
-                detector.setType(dtype)
-                metadata_added+=1
-            elif key == "Version":
-                detector.setVersion(rint(int(value)))
-                metadata_added+=1
-            elif key == "LotNumber":
-                detector.setLotNumber(wrap(value))
-                metadata_added+=1
-            elif key == "SerialNumber":
-                detector.setSerialNumber(wrap(value))
-                metadata_added+=1
-            elif key == "Voltage":
-                detector.setVoltage(rdouble(float(value)))
-                metadata_added+=1
-            elif key == "Gain":
-                detector.setGain(rdouble(float(value)))
-                metadata_added+=1
-            elif key == "OffsetValue":
-                detector.setOffsetValue(rdouble(float(value)))
-                detector.setZoom(rdouble(float(value)))
-                metadata_added+=1
-            elif key == "Zoom":
-                detector.setZoom(rdouble(float(value)))
-                metadata_added+=1
-            elif key == "AmplificationGain":
-                detector.setAmplificationGain(rdouble(float(value)))
-                metadata_added+=1
+        # check if we need to touch Detectors at all
+        if "Detector" in merged_metadata:
+            # get detectors --> order is random
+            detectors = instrument.copyDetector()
 
-        # save the (possible) changes
-        detector = update_service.saveAndReturnObject(detector)
-        # replace the first detector of the array with the new one
-        if detectors_exist:
-            detectors[0] = detector
-        else:
-            detectors = [detector]
+            if detectors:
+                matched_detectors = match_detectors_to_config(detectors, merged_metadata.get("Detector", []))
+                if len(merged_metadata.get("Detector", [])) > len(detectors):
+                    print(f"  Warning: There are more detectors in the config than linked to the instrument of image '{image.getName()}'. "
+                          "The script will try to match the existing detectors to the config detectors by their attributes, "
+                          "and create new detectors for the unmatched config detectors.")
+                    # create new detectors and match them to the yet unmatched config detectors
+                    for i in range(len(merged_metadata.get("Detector", [])) - len(detectors)):
+                        new_detector = DetectorI()
+                        new_detector.setInstrument(instrument)
+                        new_detector = update_service.saveAndReturnObject(new_detector)
+                        # find the first unmatched config detector and link it to the new detector
+                        for config_detector in merged_metadata.get("Detector", []):
+                            if config_detector["Id"] not in matched_detectors:
+                                matched_detectors[config_detector["Id"]] = new_detector.getId()._val
+                                print(f"Matched unmatched config detector {config_detector['Id']} to newly created detector {new_detector.getId()._val}.")
+                                break
+                        detectors.append(new_detector)
+                if len(detectors) > len(merged_metadata.get("Detector", [])):
+                    print(f"  Warning: There are more detectors linked to the instrument of image '{image.getName()}' than defined in the config."
+                          "Detectors that cannot be matched will be ignored.")                
+                
+            else:
+                # create new Detectors according to config
+                detectors = []
+                # create new Detector(s)
+                for i in range(len(merged_metadata.get("Detector", []))):
+                    new_detector = DetectorI()
+                    new_detector.setInstrument(instrument)
+                    new_detector = update_service.saveAndReturnObject(new_detector)
+                    matched_detectors[str(i)] = new_detector.getId()._val
+                    detectors.append(new_detector)
+                print(f"  no detector object linked to instrument, created {len(detectors)} new one(s)")
+
+            # loop through all detectors
+            for detector in detectors:
+                existing_metadata = get_attribute_presence(detector, DETECTOR_ATTRS)
+                # get matching config detector, with detector.getId()._val
+                config_detector_id = next((k for k, v in matched_detectors.items() if v == detector.getId()._val), None)
+                # find the detector node where the "Id" attribute is the same as the config_detector_id
+                config_detector = next(
+                    (d for d in merged_metadata.get("Detector", []) if d.get("Id") == config_detector_id), None)
+                # loop through detectors in the config
+                for key, value in config_detector.items():
+                    if not should_update(overwrite, existing_metadata, key):
+                        continue
+                    if key == "Manufacturer":
+                        detector.setManufacturer(wrap(value))
+                        metadata_added+=1
+                    elif key == "Model":
+                        detector.setModel(wrap(value))
+                        metadata_added+=1
+                    elif key == "Type":
+                        dtype = types_service.getEnumeration("DetectorType", value)
+                        detector.setType(dtype)
+                        metadata_added+=1
+                    elif key == "Version":
+                        detector.setVersion(rint(int(value)))
+                        metadata_added+=1
+                    elif key == "LotNumber":
+                        detector.setLotNumber(wrap(value))
+                        metadata_added+=1
+                    elif key == "SerialNumber":
+                        detector.setSerialNumber(wrap(value))
+                        metadata_added+=1
+                    elif key == "Voltage":
+                        detector.setVoltage(rdouble(float(value)))
+                        metadata_added+=1
+                    elif key == "Gain":
+                        detector.setGain(rdouble(float(value)))
+                        metadata_added+=1
+                    elif key == "OffsetValue":
+                        detector.setOffsetValue(rdouble(float(value)))
+                        detector.setZoom(rdouble(float(value)))
+                        metadata_added+=1
+                    elif key == "Zoom":
+                        detector.setZoom(rdouble(float(value)))
+                        metadata_added+=1
+                    elif key == "AmplificationGain":
+                        detector.setAmplificationGain(rdouble(float(value)))
+                        metadata_added+=1
+                # save the (possible) changes
+                #update_service.saveObject(detector)
+
         # link it all back to the instrument
         instrument.addAllDetectorSet(detectors)
 
         ##############
         # Objectives #
         ##############
-        objectives = instrument.copyObjective()
-        existing_metadata = {}
-        if objectives:
-            if len(objectives) > 1:
-                print(f"Warning: More than one objective found for image {image_id}."
-                      " The script will (for now) only update the first one.")
-            objectives_exist = True
-            objective = objectives[0]
-            existing_metadata = get_attribute_presence(objectives[0], OBJECTIVE_ATTRS)
-        if not objectives:
-            objectives_exist = False
-            # for now just assume one Objective
-            objective = ObjectiveI()
-            print("  no objective object linked to instrument, created new one")
-            existing_metadata = empty_attribute_presence(OBJECTIVE_ATTRS)
 
-        for key, value in merged_metadata.get("Objective", {}).items():
-            if not should_update(overwrite, existing_metadata, key):
-                continue
-            if key == "Manufacturer" :
-                objective.setManufacturer(wrap(value))
-                metadata_added+=1
-            elif key == "Model":
-                objective.setModel(wrap(value))
-                metadata_added+=1
-            elif key == "Version":
-                objective.setVersion(rint(int(value)))
-                metadata_added+=1
-            elif key == "LotNumber":
-                objective.setLotNumber(wrap(value))
-                metadata_added+=1
-            elif key == "SerialNumber":
-                objective.setSerialNumber(wrap(value))
-                metadata_added+=1
-            elif key == "LensNA":
-                objective.setLensNA(rdouble(float(value)))
-                metadata_added+=1
-            elif key == "NominalMagnification":
-                objective.setNominalMagnification(rdouble(float(value)))
-                metadata_added+=1
-            elif key == "CalibratedMagnification":
-                objective.setCalibratedMagnification(rdouble(float(value)))
-                metadata_added+=1
-            elif key == "Immersion":
-                # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                immersion = query_service.findByQuery("from Immersion as i where lower(i.value) like lower('%s')" % value, None)
-                objective.setImmersion(immersion)
-                metadata_added+=1
-            elif key == "Correction":
-                # weirdly this seems to be the most elegant/quick way to get the type object from the enums
-                correction = query_service.findByQuery("from Correction as c where lower(c.value) like lower('%s')" % value, None)
-                objective.setCorrection(correction)
-                metadata_added+=1
-            elif key == "WorkingDistance":
-                wd = LengthI()
-                wd.setValue(float(value))
-                wd.setUnit(UnitsLength.MICROMETER)
-                objective.setWorkingDistance(wd)
-                metadata_added+=1
-            elif key == "Iris":
-                objective.setIris(wrap(value))
-                metadata_added+=1
+        # check if we need to touch Objectives at all
+        if "Objective" in merged_metadata:
+            # get objectives --> order changes
+            objectives = instrument.copyObjective()
+            existing_metadata = {}
 
-        if objectives_exist:
-            # replace the first objective of the array with the new one
-            objectives[0] = objective
-        else:
-            objectives = [objective]        
-        instrument.addAllObjectiveSet(objectives)
-        # save the modified instrument
-        instrument = update_service.saveAndReturnObject(instrument)
+            if not objectives:
+                # create new Objectives according to config
+                objectives = []
+                # create new Objective(s)
+                for i in range(len(merged_metadata.get("Objective", []))):
+                    objectives.append(ObjectiveI())
+                print(f"  no objective object linked to instrument, created {len(objectives)} new one(s)")
+            
+            # loop through all objectives
+            for i, objective in enumerate(objectives):
+                existing_metadata = get_attribute_presence(objective, OBJECTIVE_ATTRS)
+                # loop through objectives in the config
+                for key, value in merged_metadata.get("Objective", [{}])[i].items():
+                    if not should_update(overwrite, existing_metadata, key):
+                        continue
+                    if key == "Manufacturer" :
+                        objective.setManufacturer(wrap(value))
+                        metadata_added+=1
+                    elif key == "Model":
+                        objective.setModel(wrap(value))
+                        metadata_added+=1
+                    elif key == "Version":
+                        objective.setVersion(rint(int(value)))
+                        metadata_added+=1
+                    elif key == "LotNumber":
+                        objective.setLotNumber(wrap(value))
+                        metadata_added+=1
+                    elif key == "SerialNumber":
+                        objective.setSerialNumber(wrap(value))
+                        metadata_added+=1
+                    elif key == "LensNA":
+                        objective.setLensNA(rdouble(float(value)))
+                        metadata_added+=1
+                    elif key == "NominalMagnification":
+                        objective.setNominalMagnification(rdouble(float(value)))
+                        metadata_added+=1
+                    elif key == "CalibratedMagnification":
+                        objective.setCalibratedMagnification(rdouble(float(value)))
+                        metadata_added+=1
+                    elif key == "Immersion":
+                        immersion = types_service.getEnumeration("Immersion", value)
+                        objective.setImmersion(immersion)
+                        metadata_added+=1
+                    elif key == "Correction":
+                        correction = types_service.getEnumeration("Correction", value)
+                        objective.setCorrection(correction)
+                        metadata_added+=1
+                    elif key == "WorkingDistance":
+                        wd = LengthI()
+                        wd.setValue(float(value))
+                        wd.setUnit(UnitsLength.MICROMETER)
+                        objective.setWorkingDistance(wd)
+                        metadata_added+=1
+                    elif key == "Iris":
+                        objective.setIris(wrap(value))
+                        metadata_added+=1
 
-        # select the objective for the image
-        objective_setting = ObjectiveSettingsI()
-        objective_setting.setObjective(objective)
-        image_obj = image._obj
-        image_obj.setObjectiveSettings(objective_setting)
-        # check if the image_obj is needed back?!?!
-        image_obj = update_service.saveAndReturnObject(image_obj)
+                # do i need to save here?
+                #update_service.saveObject(objective)
+            
+            # link the modified objectives back to the instrument
+            instrument.addAllObjectiveSet(objectives)
+            # save the modified instrument
+            instrument = update_service.saveAndReturnObject(instrument)
 
-        # FilterSet
+            # select the objective for the image
+            # objective_setting = ObjectiveSettingsI()
+            # objective_setting.setObjective(objective)
+            # image_obj = image._obj
+            # image_obj.setObjectiveSettings(objective_setting)
+            # # check if the image_obj is needed back?!?!
+            # image_obj = update_service.saveAndReturnObject(image_obj)
 
-        # Filter
+        ##########
+        # Filter #
+        ##########
+        # check if we need to touch Filters
+        if "Filter" in merged_metadata:
+            # get Filters from the instrument
+            # WARNING: There can exist Filter without TransmittanceRange -> not cutIn/cutOut values
+            filters = instrument.copyFilter()
+            existing_metadata = {}
+            matched_filters = {}
 
-        # Dichroic
+            if filters:
+                matched_filters = match_filters_to_config(conn, filters, merged_metadata.get("Filter", []))
+                if len(merged_metadata.get("Filter", [])) > len(filters):
+                    print(f"  Warning: There are more filters in the config than linked to the instrument of image '{image.getName()}'. "
+                          "The script will try to match the existing filters to the config filters by their attributes, "
+                          "and create new filters for the unmatched config filters.")
+                    for i in range(len(merged_metadata.get("Filter", [])) - len(filters)):
+                        new_filter = FilterI()
+                        new_filter.setInstrument(instrument)
+                        new_filter = update_service.saveAndReturnObject(new_filter)
+                        # find the first unmatched config filter and link it to the new filter
+                        for config_filter in merged_metadata.get("Filter", []):
+                            if config_filter["Id"] not in matched_filters:
+                                matched_filters[config_filter["Id"]] = new_filter.getId()._val
+                                print(f"Matched unmatched config filter {config_filter['Id']} to newly created filter {new_filter.getId()._val}.")
+                                break
+                        filters.append(new_filter)
+                if len(filters) > len(merged_metadata.get("Filter", [])):
+                    print(f"  Warning: There are more filters linked to the instrument of image '{image.getName()}' than defined in the config."
+                          "Filters that cannot be matched will be ignored.")
+                                
+            else:
+                # create new Filters according to config
+                filters = []
+                # create new Filter(s)
+                for i in range(len(merged_metadata.get("Filter", []))):
+                    new_filter = FilterI()
+                    new_filter = update_service.saveAndReturnObject(new_filter)
+                    matched_filters[str(i)] = new_filter.getId()._val
+                    filters.append(new_filter)
+                print(f"  no filter object linked to instrument, created {len(filters)} new one(s)")
+            
+            # loop through all filters
+            # ASSUMPTION: Number of existing filters matches number of filters in the config
+            for filter in filters:
+                existing_metadata = get_attribute_presence(filter, FILTER_ATTRS)
+                # get matching config filter, with filter.getId()._val
+                config_filter_id = next((k for k, v in matched_filters.items() if v == filter.getId()._val), None)
+                # find the filter node where the "Id" attribute is the same as the config_filter_id
+                config_filter = next(
+                    (f for f in merged_metadata.get("Filter", []) if f.get("Id") == config_filter_id), None)
+                # loop through filters in the config
+                for key, value in config_filter.items():
+                    if not should_update(overwrite, existing_metadata, key):
+                        continue
+                    if key == "Manufacturer":
+                        filter.setManufacturer(wrap(value))
+                    elif key == "Model":
+                        filter.setModel(wrap(value))
+                    elif key == "Type":
+                        ftype = types_service.getEnumeration("FilterType", value)
+                        filter.setType(ftype)
+                    elif key == "LotNumber":
+                        filter.setLotNumber(wrap(value))
+                    elif key == "SerialNumber":
+                        filter.setSerialNumber(wrap(value))
+                    elif key == "FilterWheel":
+                        filter.setFilterWheel(wrap(value))
+                    elif key == "TransmittanceRange":
+                        t_range = TransmittanceRangeI()
+                        # assuming we have a structure like this
+                        # "TransmittanceRange":{
+                        #    "CutIn":"450",
+                        #    "CutOut":"490"
+                        # }
+                        # minimum CutIn and CutOut
+                        cut_in = rdouble(float(value.get("CutIn")))
+                        cut_out = rdouble(float(value.get("CutOut")))
+                        t_range.setCutIn(LengthI(cut_in, UnitsLength.NANOMETER))
+                        t_range.setCutOut(LengthI(cut_out, UnitsLength.NANOMETER))
+                        # check for optional attributes
+                        if "CutInTolerance" in value:
+                            cut_in_tol = rdouble(float(value.get("CutInTolerance")))
+                            t_range.setCutInTolerance(LengthI(cut_in_tol, UnitsLength.NANOMETER))
+                        if "CutOutTolerance" in value:
+                            cut_out_tol = rdouble(float(value.get("CutOutTolerance")))
+                            t_range.setCutOutTolerance(LengthI(cut_out_tol, UnitsLength.NANOMETER))
+                        if "Transmittance" in value:
+                            transmittance = rdouble(float(value.get("Transmittance")))
+                            t_range.setTransmittance(transmittance)
+                        filter.setTransmittanceRange(t_range)
+            
+            # link the modified filters back to the instrument
+            instrument.addAllFilterSet(filters)
+            # and save the changes
+            instrument = update_service.saveAndReturnObject(instrument)
+
+        #############
+        # FilterSet #
+        #############
+
+        # check if we need to touch FilterSets at all
+        if "FilterSet" in merged_metadata:
+            filter_sets = instrument.copyFilterSet()
+            matched_filter_sets = {}
+
+            if filter_sets:
+                matched_filter_sets = match_filtersets_to_config(filter_sets, merged_metadata.get("FilterSet", []))
+                if len(merged_metadata.get("FilterSet", [])) > len(filter_sets):
+                    print(f"  Warning: There are more filterSets in the config than linked to the instrument of image '{image.getName()}'. "
+                          "The script will try to match the existing filterSets to the config filterSets by their attributes, "
+                          "and create new filterSets for the unmatched config filterSets.")
+                    # create new filterSets and match them to the yet unmatched config filterSets
+                    for _ in range(len(merged_metadata.get("FilterSet", [])) - len(filter_sets)):
+                        new_filter_set = FilterSetI()
+                        new_filter_set = update_service.saveAndReturnObject(new_filter_set)
+                        # find the first unmatched config filterSet and link it to the new filterSet
+                        for config_filter_set in merged_metadata.get("FilterSet", []):
+                            config_id = str(config_filter_set.get("Id"))
+                            if config_id not in matched_filter_sets:
+                                matched_filter_sets[config_id] = new_filter_set.getId()._val
+                                print(f"Matched unmatched config filterSet {config_id} to newly created filterSet {new_filter_set.getId()._val}.")
+                                break
+                        filter_sets.append(new_filter_set)
+                if len(filter_sets) > len(merged_metadata.get("FilterSet", [])):
+                    print(f"  Warning: There are more filterSets linked to the instrument of image '{image.getName()}' than defined in the config."
+                          "FilterSets that cannot be matched will be ignored.")
+            else:
+                # create new FilterSets according to config
+                filter_sets = []
+                # create new FilterSet(s)
+                for i, config_filter_set in enumerate(merged_metadata.get("FilterSet", [])):
+                    new_filter_set = FilterSetI()
+                    new_filter_set = update_service.saveAndReturnObject(new_filter_set)
+                    config_id = str(config_filter_set.get("Id", i))
+                    matched_filter_sets[config_id] = new_filter_set.getId()._val
+                    filter_sets.append(new_filter_set)
+                print(f"  no filterSet object linked to instrument, created {len(filter_sets)} new one(s)")
+
+            # loop through all filterSets
+            for filter_set in filter_sets:
+                existing_metadata = get_attribute_presence(filter_set, FILTER_SET_ATTRS)
+                # get matching config filterSet, with filter_set.getId()._val
+                config_filter_set_id = next((k for k, v in matched_filter_sets.items() if v == filter_set.getId()._val), None)
+                # find the filterSet node where the "Id" attribute is the same as the config_filter_set_id
+                config_filter_set = next(
+                    (fs for fs in merged_metadata.get("FilterSet", []) if str(fs.get("Id")) == str(config_filter_set_id)), None)
+                if config_filter_set is None:
+                    continue
+
+                # loop through filterSets in the config
+                for key, value in config_filter_set.items():
+                    if not should_update(overwrite, existing_metadata, key):
+                        continue
+                    if key == "Manufacturer":
+                        filter_set.setManufacturer(wrap(value))
+                        metadata_added+=1
+                    elif key == "Model":
+                        filter_set.setModel(wrap(value))
+                        metadata_added+=1
+                    elif key == "LotNumber":
+                        filter_set.setLotNumber(wrap(value))
+                        metadata_added+=1
+                    elif key == "SerialNumber":
+                        filter_set.setSerialNumber(wrap(value))
+                        metadata_added+=1
+                    elif key == "ExcitationFilter":
+                        # ASSUMPTION: the Filters are already set/handled
+                        if filters and matched_filters:
+                            # removing the links to the old filters
+                            links = filter_set.copyExctitationFilterLink()
+                            for link in links:
+                                filter_set.removeFilterSetExcitationFilterLinkFromBoth(link, bothSides=True)
+                            config_filter_ids = value
+
+                            # adding the correct filters
+                            for config_filter_id in config_filter_ids:
+                                filter_obj_id = matched_filters[config_filter_id]
+                                filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
+                                filter_set.linkExcitationFilter(filter_obj)
+                                metadata_added+=1
+                    elif key == "EmissionFilter":
+                        # ASSUMPTION: the Filters are already set/handled
+                        if filters and matched_filters:
+                            # removing the links to the old filters
+                            links = filter_set.copyEmissionFilterLink()
+                            for link in links:
+                                filter_set.removeFilterSetEmissionFilterLinkFromBoth(link, bothSides=True)
+                            config_filter_ids = value
+
+                            # adding the correct filters
+                            for config_filter_id in config_filter_ids:
+                                filter_obj_id = matched_filters[config_filter_id]
+                                filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
+                                filter_set.linkEmissionFilter(filter_obj)
+                                metadata_added+=1
+                    elif key == "Dichroic":
+                        # missing logic to match Dichroics
+                        pass
+            # link the modified filterSets back to the instrument
+            instrument.addAllFilterSetSet(filter_sets)
+            # and save the changes
+            instrument = update_service.saveAndReturnObject(instrument)
+
+        ############
+        # Dichroic #
+        ############
+        # not sure how to handle Dichroics yet, because they are linked to FilterSets but have no attributes themselves
 
         ############
         # Channels #
@@ -399,11 +636,11 @@ def set_new_metadata(conn, script_params, config):
                     logical_channel.setPinHoleSize(pin_hole_size)
                     metadata_added+=1
                 elif key == "Illumination":
-                    illumination = query_service.findByQuery("from Illumination as i where lower(i.value) like lower('%s')" % value, None)
+                    illumination = types_service.getEnumeration("Illumination", value)
                     logical_channel.setContrastMethod(illumination)
                     metadata_added+=1
                 elif key == "ContrastMethod":
-                    contrast_method = query_service.findByQuery("from ContrastMethod as c where lower(c.value) like lower('%s')" % value, None)
+                    contrast_method = types_service.getEnumeration("ContrastMethod", value)
                     logical_channel.setContrastMethod(contrast_method)
                     metadata_added+=1
                 elif key == "ExcitationWavelength":
@@ -428,33 +665,100 @@ def set_new_metadata(conn, script_params, config):
                     logical_channel.setSamplesPerPixel(rint(int(value)))
                     metadata_added+=1
                 elif key == "AcquisitionMode":
-                    acquisition_mode = query_service.findByQuery("from AcquisitionMode as a where lower(a.value) like lower('%s')" % value, None)
+                    acquisition_mode = types_service.getEnumeration("AcquisitionMode", value)
                     logical_channel.setAcquisitionMode(acquisition_mode)
                     metadata_added+=1
                 elif key == "PockelCellSetting":
                     logical_channel.setPockelCellSetting(rint(int(value)))
                     metadata_added+=1
                 # link the correct detector to the channel
-                elif key == "Detector":
-                    # for now just simply select the first (modified above) detector for all channels
-                    detectors = instrument.copyDetector()
-                    detector = detectors[0]
-                    detector_settings = DetectorSettingsI()
-                    detector_settings.setDetector(detector)
-                    logical_channel.setDetectorSettings(detector_settings)
-                    metadata_added+=1
+                elif key == "DetectorSettings":
+                    # try and get existing detectorSettings
+                    detector_settings = logical_channel.getDetectorSettings()
+                    if not detector_settings:
+                        # create new detectorSettings, if None are found
+                        detector_settings = DetectorSettingsI()
+                    for k, v in key.items():
+                        if k == "Voltage":
+                            detector_settings.setVoltage(rdouble(float(v)))
+                            metadata_added+=1
+                        elif k == "Gain":
+                            detector_settings.setGain(rdouble(float(v)))
+                            metadata_added+=1
+                        elif k == "Offset":
+                            detector_settings.setOffsetValue(rdouble(float(v)))
+                            metadata_added+=1
+                        elif k == "ReadoutRate":
+                            detector_settings.setReadOutRate(rdouble(float(v)))
+                            metadata_added+=1
+                        elif k == "Binning":
+                            binning = types_service.getEnumeration("Binning", v)
+                            detector_settings.setBinning(binning)
+                            metadata_added+=1
+                        elif k == "Integration":
+                            detector_settings.setIntegration(rint(int(v)))
+                            metadata_added+=1
+                        elif k == "Zoom":
+                            detector_settings.setZoom(rdouble(float(v)))
+                            metadata_added+=1
+                        elif k ==  "Detector":
+                            detector_id = matched_detectors[v]
+                            detector = next(detector for detector in detectors if detector.getId()._val == detector_id)
+                            detector_settings.setDetector(detector)
+                            metadata_added+=1
+                        #  link the modified detectorSettings back to the logical channel
+                        logical_channel.setDetectorSettings(detector_settings)
                 elif key == "LightPath":
-                    # not sure how to link this properly yet
-                    pass
+                    lightpath = logical_channel.getLightPath()
+                    if not lightpath:
+                        lightpath = LightPathI()
+                        lightpath.setInstrument(instrument)
+                    for k, v in key.items():
+                        if k == "ExcitationFilter":
+                            # ASSUMPTION: the Filters are already set/handled
+                            if filters and matched_filters:
+                                # removing the links to the old filters
+                                links = lightpath.copyExctitationFilterLink()
+                                if links:
+                                    for link in links:
+                                        lightpath.removeLightPathExcitationFilterLinkFromBoth(link, bothSides=True)
+                                config_filter_ids = v
+
+                                # adding the correct filters
+                                for config_filter_id in config_filter_ids:
+                                    filter_obj_id = matched_filters[config_filter_id]
+                                    filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
+                                    lightpath.linkExcitationFilter(filter_obj)
+                                    metadata_added+=1
+                        elif k == "EmissionFilter":
+                            # ASSUMPTION: the Filters are already set/handled
+                            if filters and matched_filters:
+                                # removing the links to the old filters
+                                links = lightpath.copyEmissionFilterLink()
+                                if links:
+                                    for link in links:
+                                        lightpath.removeLightPathEmissionFilterLinkFromBoth(link, bothSides=True)
+                                config_filter_ids = v
+
+                                # adding the correct filters
+                                for config_filter_id in config_filter_ids:
+                                    filter_obj_id = matched_filters[config_filter_id]
+                                    filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
+                                    lightpath.linkEmissionFilter(filter_obj)
+                                    metadata_added+=1
+                                    
                 elif key == "PhotometricInterpretation":
                     # not sure how to link this properly yet
                     pass
                     pass
-                elif key == "LightSourceSettings":
+                elif key == "LightSource":
                     # not sure how to link this properly yet
                     pass
                 elif key == "FilterSet":
-                    # not sure how to link this properly yet
+                    filterset_id = matched_filter_sets[value]
+                    filter_set = next(filter_set for filter_set in filter_sets if filter_set.getId()._val == filterset_id)
+                    logical_channel.setFilterSet(filter_set)
+                    metadata_added+=1
                     pass
                 elif key == "OTF":
                     # not sure how to link this properly yet
@@ -528,6 +832,139 @@ def set_new_metadata(conn, script_params, config):
     # compose return message
     message = "DONE"
     return message, image_counter, total_metadata_added
+
+def match_filters_to_config(conn, filters, config_filters):
+    """
+    This is a helper function to match existing Filter objects to the config entries for Filters.
+    It matches them by their Attributes, trying for cutIn/cutOut values first
+    if they are given in the config, otherwise by serialNumber or model.
+    """
+    query_service = conn.getQueryService()
+
+    def _get_cut_values(filter):
+        """
+        Helper function to get cutIn and cutOut values for a given Filter object,
+        by using a Query.
+        Returns None if no TransmittanceRange is linked.
+        """
+        tr = filter.getTransmittanceRange()
+        if tr is None:
+            print(f"Filter '{filter.getId()._val}' has no TransmittanceRange linked,"
+                  " cannot use cutIn/cutOut values for matching.")
+            return None, None
+        elif tr:
+            tr_id = tr.getId()._val
+            query = f"SELECT tr FROM TransmittanceRange tr WHERE tr.id = {tr_id}"
+            loaded_tr = query_service.findByQuery(query)
+            cutIn = loaded_tr.getCutIn().getValue()
+            cutOut = loaded_tr.getCutOut().getValue()
+            return cutIn, cutOut
+    
+    if not filters or not config_filters:
+        return []
+    matched_filters = {}
+
+    for config_filter in config_filters:
+        config_cut_in = config_filter.get("TransmittanceRange", {}).get("CutIn", None)
+        config_cut_out = config_filter.get("TransmittanceRange", {}).get("CutOut", None)
+        for filter in filters:
+            cut_in, cut_out = _get_cut_values(filter)
+            if cut_in is not None and cut_out is not None and config_cut_in is not None and config_cut_out is not None:
+                if abs(cut_in - float(config_cut_in)) < 1e-3 and abs(cut_out - float(config_cut_out)) < 1e-3:
+                    matched_filters[config_filter["Id"]] = filter.getId()._val
+                    print(f"Matched config filter {config_filter["Id"]} to existing filter {filter.getId()._val} by cutIn/cutOut values.")
+                    break
+            else:
+                # fallback matching by serialNumber or model
+                if filter.getSerialNumber() and config_filter.get("SerialNumber") and filter.getSerialNumber().getValue() == config_filter.get("SerialNumber"):
+                    matched_filters[config_filter["Id"]] = filter.getId()._val
+                    print(f"Matched config filter {config_filter["Id"]} to existing filter {filter.getId()._val} by serialNumber.")
+                    break
+                elif filter.getModel() and config_filter.get("Model") and filter.getModel().getValue() == config_filter.get("Model"):
+                    matched_filters[config_filter["Id"]] = filter.getId()._val
+                    print(f"Matched config filter {config_filter["Id"]} to existing filter {filter.getId()._val} by model.")
+                    break
+    
+    if len(matched_filters) < len(config_filters):
+        print("Warning: Not all filters in the config could be matched to existing filters of the image. "
+              "Unmatched config filters will be linked as new filters to the FilterSet.")
+        
+    # end result, dict {"0": omero_filter0_id, "1": omero_filter1_id, ...}
+    return matched_filters
+
+def match_detectors_to_config(detectors, config_detectors):
+    """
+    This is a helper function to match existing Detector objects to the config entries for Detectors.
+    It matches them by their Attributes, trying for serialNumber or model first if they are given in the config.
+    """
+    matched_detectors = {}
+    if not detectors or not config_detectors:
+        return []
+    
+    for config_detector in config_detectors:
+        for detector in detectors:
+            if detector.getSerialNumber() and config_detector.get("SerialNumber") and detector.getSerialNumber().getValue() == config_detector.get("SerialNumber"):
+                matched_detectors[config_detector["Id"]] = detector.getId()._val
+                print(f"Matched config detector {config_detector["Id"]} to existing detector {detector.getId()._val} by serialNumber.")
+                break
+            elif detector.getModel() and config_detector.get("Model") and detector.getModel().getValue() == config_detector.get("Model"):
+                matched_detectors[config_detector["Id"]] = detector.getId()._val
+                print(f"Matched config detector {config_detector["Id"]} to existing detector {detector.getId()._val} by model.")
+                break
+    
+    if len(matched_detectors) < len(config_detectors):
+        print("Warning: Not all detectors in the config could be matched to existing detectors of the image. "
+              "Unmatched config detectors will be created anew.")
+        
+    # end result, dict {"0": omero_detector0_id, "1": omero_detector1_id, ...}
+    return matched_detectors
+
+
+def match_filtersets_to_config(filter_sets, config_filter_sets):
+    """
+    Match existing FilterSet objects to config FilterSet entries.
+    Matching priority:
+      1) SerialNumber
+      2) Model
+    """
+    matched_filter_sets = {}
+    if not filter_sets or not config_filter_sets:
+        return {}
+
+    for config_filter_set in config_filter_sets:
+        config_id = str(config_filter_set.get("Id"))
+        for filter_set in filter_sets:
+            if (filter_set.getSerialNumber() and config_filter_set.get("SerialNumber") and
+                    filter_set.getSerialNumber().getValue() == config_filter_set.get("SerialNumber")):
+                matched_filter_sets[config_id] = filter_set.getId()._val
+                print(f"Matched config filterSet {config_id} to existing filterSet {filter_set.getId()._val} by serialNumber.")
+                break
+            if (filter_set.getModel() and config_filter_set.get("Model") and
+                    filter_set.getModel().getValue() == config_filter_set.get("Model")):
+                matched_filter_sets[config_id] = filter_set.getId()._val
+                print(f"Matched config filterSet {config_id} to existing filterSet {filter_set.getId()._val} by model.")
+                break
+
+    if len(matched_filter_sets) < len(config_filter_sets):
+        print("Warning: Not all filterSets in the config could be matched to existing filterSets of the image. "
+              "Unmatched config filterSets will be created anew.")
+
+    # end result, dict {"0": omero_filterset0_id, "1": omero_filterset1_id, ...}
+    return matched_filter_sets
+
+def get_attribute_presence(obj, attr_map):
+    """Return True/False for each config key depending on attribute presence."""
+    return {key: (getattr(obj, attr, None) is not None) for key, attr in attr_map.items()}
+
+
+def empty_attribute_presence(attr_map):
+    """Return False for all known attributes, used for newly created objects."""
+    return {key: False for key in attr_map}
+
+
+def should_update(overwrite, presence_map, key):
+    """Write when overwrite is enabled or when the target attribute is currently empty."""
+    return overwrite or (not presence_map.get(key, False))
 
 def get_image_ids(conn, script_params):
     """
@@ -624,7 +1061,9 @@ def apply_formula(value, formula):
 def match_dynamic_metadata(structured_annotations, config_json):
     """
     Resolve dynamic metadata against structured_annotations.
-    - For nodes with "Multiple": true, dynamic fields are resolved as ordered lists.
+        - For nodes containing "Multiple", fields are always resolved as lists.
+            * Multiple=true: one list item per resolved channel entry.
+            * Multiple=false: a single-item list.
     - Channel matching is purely by list index (order in structured_annotations).
     - Assumes no missing/skipped channel entries across dynamic fields.
 
@@ -660,14 +1099,18 @@ def match_dynamic_metadata(structured_annotations, config_json):
         return normalized
 
     def _resolve_multiple_node(node):
-        if node.get("Multiple") is not True:
+        if "Multiple" not in node:
             return None
+
+        is_multiple = node.get("Multiple") is True
 
         resolved_fields = {}
         n_channels = None
 
         for field, spec in node.items():
             if field == "Multiple":
+                # Keep this key so downstream logic can inspect it if needed.
+                resolved_fields[field] = node.get("Multiple")
                 continue
 
             # A) measurement object with Name/Formula/Unit
@@ -687,28 +1130,42 @@ def match_dynamic_metadata(structured_annotations, config_json):
                     values.append(value)
 
                 resolved_fields[field] = values
-                if n_channels is None:
-                    n_channels = len(values)
-                else:
-                    n_channels = min(n_channels, len(values))
+                if is_multiple:
+                    if n_channels is None:
+                        n_channels = len(values)
+                    else:
+                        n_channels = min(n_channels, len(values))
                 continue
 
             # B) direct string prefix (e.g. "Name": "Information|Image|Channel|Name #")
             if isinstance(spec, str):
-                values = _collect_prefixed_values(spec)
-                if not values:
-                    missing_keys.append(spec)
-                    continue
+                if is_multiple:
+                    values = _collect_prefixed_values(spec)
+                    if not values:
+                        missing_keys.append(spec)
+                        continue
 
-                resolved_fields[field] = values
-                if n_channels is None:
-                    n_channels = len(values)
+                    resolved_fields[field] = values
+                    if n_channels is None:
+                        n_channels = len(values)
+                    else:
+                        n_channels = min(n_channels, len(values))
                 else:
-                    n_channels = min(n_channels, len(values))
+                    # For Multiple=false, treat strings as single lookup paths.
+                    resolved_fields[field] = resolve(spec)
                 continue
 
             # C) constant / nested non-multiple node
             resolved_fields[field] = resolve(spec)
+
+        if not is_multiple:
+            single_item = {}
+            for field, field_value in resolved_fields.items():
+                if isinstance(field_value, list):
+                    single_item[field] = field_value[0] if field_value else None
+                else:
+                    single_item[field] = field_value
+            return [single_item]
 
         if n_channels is None:
             return []
@@ -754,8 +1211,8 @@ def merge_static_dynamic_metadata(static_metadata, resolved_dynamic_metadata):
     """
     Deep-merge static + resolved dynamic metadata.
 
-    Special case:
-    - If static is a dict and dynamic is a list of dicts (e.g. Channel),
+        Special case:
+        - If static is a dict and dynamic is a list of dicts (e.g. Channel/Objectives),
       static dict is merged into every list item.
 
     Returns: (merged_metadata, conflicts)
@@ -906,3 +1363,12 @@ if __name__ == "__main__":
 # - check how to order of detectors/objectives/etc. is determined while GETTING and SETTING
 # - come up with a logic to not dynamically/statically SET values but REMOVE them (DeltaT for example)
 # - with DeltaT as example come up with logic for Units --> "Value":"02", "Unit":"s"
+# - put in README.md that the config has to be written with the order in mind that we apply 
+#   to multiples (objectives, filters, filterSets, detectors) --> match them with sorted by ID 
+# - think about mismatches in # of actual objectives/filters/detectors and # in the config
+# - is there a need to select the objective for the image?? There should already be one set,
+#   and if not, how would I know which one?
+# - we have to "build" FilterSets and LightPath from Filters+Dichroic --> internal IDs
+# - LightPath is only attached to channels which are fixed order --> list index matching
+# - FilterSet is attached to channels AND instrument --> list index matching
+# - Multiples like Filters are not being created in the same order on Import of the same Image
