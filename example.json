@@ -48,6 +48,34 @@
 	},
 	"Maximum Sample":{
 		"Static":{
+			"Image":{
+				"Name":"MyImage",
+				"Description":"This is a description of my image.",
+				"AcquisitionDate":"2024-06-01T12:00:00",
+				"Objective":"0"
+			},
+			"Objective":[
+				{"Id":"0",
+				"Manufacturer":"Zeiss",
+				"Model":"Plan-Apochromat 20x/0.8",
+				"LotNumber":"12345",
+				"SerialNumber":"67890",
+				"NominalMagnification":"20x",
+				"LensNA":"0.8",
+				"Immersion":"Air",
+				"WorkingDistance":"0.55 mm"
+				},
+				{"Id":"1",
+				"Manufacturer":"Leica",
+				"Model":"HC PL APO 63x/1.4 OIL",
+				"LotNumber":"136",
+				"SerialNumber":"121",
+				"NominalMagnification":"63x",
+				"LensNA":"1.4",
+				"Immersion":"Oil",
+				"WorkingDistance":"0.14 mm"
+				}
+			],
 			"Detector":[
 				{"Id":"0",
 				"Manufacturer":"Zeiss",

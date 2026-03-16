@@ -39,7 +39,7 @@ import omero
 # special imports
 from omero.rtypes import rint, rlong, rstring, robject, rfloat, rdouble, wrap
 from omero.model import InstrumentI, MicroscopeI, ObjectiveI, TransmittanceRangeI, ObjectiveSettingsI \
-    , LengthI, DetectorI, DetectorSettingsI, FilterI, FilterSetI, LightPathI
+    , LengthI, DetectorI, DetectorSettingsI, FilterI, FilterSetI, LightPathI, TimeI
 from omero.model.enums import UnitsLength
 from omero.model.enums import UnitsTime
 
@@ -131,6 +131,13 @@ FILTER_SET_ATTRS = {
     "Dichroic": "dichroic"
 }
 
+IMAGE_ATTRS = {
+    "AcquisitionDate": "acquisitionDate",
+    "Objective": "objectiveSettings",
+    "Name": "name",
+    "Description": "description"
+}
+
 
 def set_new_metadata(conn, script_params, config):
 
@@ -174,7 +181,10 @@ def set_new_metadata(conn, script_params, config):
         # if no instrument exists, create a new one
         if not instrument:
             instrument = InstrumentI()
+            instrument = update_service.saveAndReturnObject(instrument)
             print("  no instrument object linked to image, created new one")
+
+        # get the hydrated instrument with linked Microscope, Detectors, Objectives, Filters and FilterSets
 
         ##############
         # Microscope #
@@ -323,23 +333,62 @@ def set_new_metadata(conn, script_params, config):
 
         # check if we need to touch Objectives at all
         if "Objective" in merged_metadata:
+            # get hydrated instrument
+            query = f"SELECT inst FROM Instrument inst JOIN FETCH inst.objective o WHERE inst.id = {instrument.getId()._val}"
+            instrument = query_service.findByQuery(query)
             # get objectives --> order changes
             objectives = instrument.copyObjective()
-            existing_metadata = {}
+            matched_objectives = {}
 
-            if not objectives:
+            if objectives:
+                matched_objectives = match_objectives_to_config(objectives, merged_metadata.get("Objective", []))
+                if len(merged_metadata.get("Objective", [])) > len(objectives):
+                    print(f"  Warning: There are more objectives in the config than linked to the instrument of image '{image.getName()}'. "
+                          "The script will try to match the existing objectives to the config objectives by their attributes, "
+                          "and create new objectives for the unmatched config objectives.")
+                    # create new objectives and match them to the yet unmatched config objectives
+                    for _ in range(len(merged_metadata.get("Objective", [])) - len(objectives)):
+                        new_objective = ObjectiveI()
+                        new_objective.setInstrument(instrument)
+                        new_objective = update_service.saveAndReturnObject(new_objective)
+                        # find the first unmatched config objective and link it to the new objective
+                        for i, config_objective in enumerate(merged_metadata.get("Objective", [])):
+                            config_id = str(config_objective.get("Id", i))
+                            if config_id not in matched_objectives:
+                                matched_objectives[config_id] = new_objective.getId()._val
+                                print(f"Matched unmatched config objective {config_id} to newly created objective {new_objective.getId()._val}.")
+                                break
+                        objectives.append(new_objective)
+                if len(objectives) > len(merged_metadata.get("Objective", [])):
+                    print(f"  Warning: There are more objectives linked to the instrument of image '{image.getName()}' than defined in the config."
+                          "Objectives that cannot be matched will be ignored.")
+            else:
                 # create new Objectives according to config
                 objectives = []
                 # create new Objective(s)
-                for i in range(len(merged_metadata.get("Objective", []))):
-                    objectives.append(ObjectiveI())
+                for i, config_objective in enumerate(merged_metadata.get("Objective", [])):
+                    new_objective = ObjectiveI()
+                    new_objective.setInstrument(instrument)
+                    new_objective = update_service.saveAndReturnObject(new_objective)
+                    config_id = str(config_objective.get("Id", i))
+                    matched_objectives[config_id] = new_objective.getId()._val
+                    objectives.append(new_objective)
                 print(f"  no objective object linked to instrument, created {len(objectives)} new one(s)")
             
             # loop through all objectives
-            for i, objective in enumerate(objectives):
+            for objective in objectives:
                 existing_metadata = get_attribute_presence(objective, OBJECTIVE_ATTRS)
+                # get matching config objective, with objective.getId()._val
+                config_objective_id = next((k for k, v in matched_objectives.items() if v == objective.getId()._val), None)
+                # find the objective node where the "Id" attribute is the same as the config_objective_id
+                config_objective = next(
+                    (o for i, o in enumerate(merged_metadata.get("Objective", []))
+                     if str(o.get("Id", i)) == str(config_objective_id)), None)
+                if config_objective is None:
+                    continue
+
                 # loop through objectives in the config
-                for key, value in merged_metadata.get("Objective", [{}])[i].items():
+                for key, value in config_objective.items():
                     if not should_update(overwrite, existing_metadata, key):
                         continue
                     if key == "Manufacturer" :
@@ -407,6 +456,10 @@ def set_new_metadata(conn, script_params, config):
         if "Filter" in merged_metadata:
             # get Filters from the instrument
             # WARNING: There can exist Filter without TransmittanceRange -> not cutIn/cutOut values
+            # get hydrated instrument
+            query = f"SELECT inst FROM Instrument inst JOIN FETCH inst.filter f WHERE inst.id = {instrument.getId()._val}"
+            instrument = query_service.findByQuery(query)
+
             filters = instrument.copyFilter()
             existing_metadata = {}
             matched_filters = {}
@@ -504,6 +557,9 @@ def set_new_metadata(conn, script_params, config):
 
         # check if we need to touch FilterSets at all
         if "FilterSet" in merged_metadata:
+            # get hydrated instrument
+            query = f"SELECT inst FROM Instrument inst JOIN FETCH inst.filterSet fs WHERE inst.id = {instrument.getId()._val}"
+            instrument = query_service.findByQuery(query)
             filter_sets = instrument.copyFilterSet()
             matched_filter_sets = {}
 
@@ -568,6 +624,10 @@ def set_new_metadata(conn, script_params, config):
                         filter_set.setSerialNumber(wrap(value))
                         metadata_added+=1
                     elif key == "ExcitationFilter":
+                        # get the hydrated object
+                        query = f"SELECT fs FROM FilterSet fs JOIN FETCH fs.excitationFilterLink exfl"
+                        f" JOIN FETCH fs.emissionFilterLink emfl WHERE fs.id = {filter_set.getId()._val}"
+                        filter_set = query_service.findByQuery(query)
                         # ASSUMPTION: the Filters are already set/handled
                         if filters and matched_filters:
                             # removing the links to the old filters
@@ -583,6 +643,10 @@ def set_new_metadata(conn, script_params, config):
                                 filter_set.linkExcitationFilter(filter_obj)
                                 metadata_added+=1
                     elif key == "EmissionFilter":
+                        # get the hydrated object
+                        query = f"SELECT fs FROM FilterSet fs JOIN FETCH fs.excitationFilterLink exfl"
+                        f" JOIN FETCH fs.emissionFilterLink emfl WHERE fs.id = {filter_set.getId()._val}"
+                        filter_set = query_service.findByQuery(query)
                         # ASSUMPTION: the Filters are already set/handled
                         if filters and matched_filters:
                             # removing the links to the old filters
@@ -609,6 +673,68 @@ def set_new_metadata(conn, script_params, config):
         # Dichroic #
         ############
         # not sure how to handle Dichroics yet, because they are linked to FilterSets but have no attributes themselves
+        
+        #########
+        # Image #
+        #########
+        # check if we need to touch the Image attributes at all
+        if "Image" in merged_metadata:
+            existing_metadata = get_attribute_presence(image, IMAGE_ATTRS)
+            for key, value in merged_metadata.get("Image", {}).items():
+                if not should_update(overwrite, existing_metadata, key):
+                    continue
+                if key == "Name":
+                    image.setName(wrap(value))
+                    metadata_added+=1
+                # elif key == "Description":
+                #     image.setDescription(wrap(value))
+                #     metadata_added+=1
+                # elif key == "AcquisitionDate":
+                #     # assuming the date is in ISO format
+                #     acquisition_date = datetime.fromisoformat(value)
+                #     image.setAcquisitionDate(acquisition_date)
+                #     metadata_added+=1
+                elif key == "PhysicalSizeX":
+                    pixels = image.getPrimaryPixels()
+                    pixel_size_x = LengthI()
+                    pixel_size_x.value = float(value["value"])
+                    pixel_size_x.unit = types_service.getEnumeration("UnitsLength", value["unit"])
+                    pixels.setPhysicalSizeX(pixel_size_x)
+                    metadata_added+=1
+                elif key == "PhysicalSizeY":
+                    pixels = image.getPrimaryPixels()
+                    pixel_size_y = LengthI()
+                    pixel_size_y.value = float(value["value"])
+                    pixel_size_y.unit = types_service.getEnumeration("UnitsLength", value["unit"])
+                    pixels.setPhysicalSizeY(pixel_size_y)
+                    metadata_added+=1
+                elif key == "PhysicalSizeZ":
+                    pixels = image.getPrimaryPixels()
+                    pixel_size_z = LengthI()
+                    pixel_size_z.value = float(value["value"])
+                    pixel_size_z.unit = types_service.getEnumeration("UnitsLength", value["unit"])
+                    pixels.setPhysicalSizeZ(pixel_size_z)
+                    metadata_added+=1
+                elif key == "TimeIncrement":
+                    pixels = image.getPrimaryPixels()
+                    time_increment = TimeI()
+                    time_increment.value = float(value["value"])
+                    time_increment.unit = types_service.getEnumeration("UnitsTime", value["unit"])
+                    pixels.setTimeIncrement(time_increment)
+                    metadata_added+=1
+                elif key == "Objective":
+                    objective_setting = image.getObjectiveSettings()
+                    if not objective_setting:
+                        objective_setting = ObjectiveSettingsI()
+                        objective_setting.setInstrument(instrument)
+                        objective_setting = update_service.saveAndReturnObject(objective_setting)
+                    objective_config_id = str(value)
+                    objective_id = matched_objectives.get(objective_config_id)
+                    if objective_id:
+                        objective = next(objective for objective in objectives if objective.getId()._val == objective_id)
+                    objective_setting.setObjective(objective)
+                    image.setObjectiveSettings(objective_setting)
+                    metadata_added+=1
 
         ############
         # Channels #
@@ -709,7 +835,13 @@ def set_new_metadata(conn, script_params, config):
                         #  link the modified detectorSettings back to the logical channel
                         logical_channel.setDetectorSettings(detector_settings)
                 elif key == "LightPath":
+                    # check if a lightpath exists
                     lightpath = logical_channel.getLightPath()
+                    if lightpath:
+                        # get the hydrated object
+                        query = f"SELECT lp FROM LightPath lp JOIN FETCH lp.excitationFilterLink exfl"
+                        f" JOIN FETCH lp.emissionFilterLink emfl WHERE lp.id = {lightpath.getId()._val}"
+                        lightpath = query_service.findByQuery(query)
                     if not lightpath:
                         lightpath = LightPathI()
                         lightpath.setInstrument(instrument)
@@ -746,7 +878,7 @@ def set_new_metadata(conn, script_params, config):
                                     filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
                                     lightpath.linkEmissionFilter(filter_obj)
                                     metadata_added+=1
-                                    
+
                 elif key == "PhotometricInterpretation":
                     # not sure how to link this properly yet
                     pass
@@ -918,6 +1050,118 @@ def match_detectors_to_config(detectors, config_detectors):
         
     # end result, dict {"0": omero_detector0_id, "1": omero_detector1_id, ...}
     return matched_detectors
+
+
+def match_objectives_to_config(objectives, config_objectives):
+    """
+    Match existing Objective objects to config Objective entries.
+
+    Matching priority:
+      1) SerialNumber
+      2) Model
+      3) Immersion -> NominalMagnification -> LensNA refinement
+    """
+    if not objectives or not config_objectives:
+        return {}
+
+    def _norm_str(x):
+        if x is None:
+            return None
+        return str(x).strip().lower()
+
+    def _norm_float(x):
+        if x is None:
+            return None
+        try:
+            return float(x)
+        except Exception:
+            return None
+
+    matched_objectives = {}
+    unmatched_objectives = objectives
+
+    # 1) Match by serial number
+    for idx, config_objective in enumerate(config_objectives):
+        config_id = str(config_objective.get("Id", idx))
+        if config_id in matched_objectives:
+            continue
+        cfg_serial = _norm_str(config_objective.get("SerialNumber"))
+        if not cfg_serial:
+            continue
+        for objective in unmatched_objectives:
+            obj_serial = _norm_str(objective.getSerialNumber())
+            if obj_serial and obj_serial == cfg_serial:
+                matched_objectives[config_id] = objective.getId()._val
+                unmatched_objectives.remove(objective)
+                print(f"Matched config objective '{config_id}' to existing objective '{objective.getId()._val}' by serialNumber.")
+                break
+
+    # 2) Match by model
+    for idx, config_objective in enumerate(config_objectives):
+        config_id = str(config_objective.get("Id", idx))
+        if config_id in matched_objectives:
+            continue
+        cfg_model = _norm_str(config_objective.get("Model"))
+        if not cfg_model:
+            continue
+        for objective in list(unmatched_objectives):
+            obj_model = _norm_str(objective.getModel())
+            if obj_model and obj_model == cfg_model:
+                matched_objectives[config_id] = objective.getId()._val
+                unmatched_objectives.remove(objective)
+                print(f"Matched config objective '{config_id}' to existing objective '{objective.getId()._val}' by model.")
+                break
+
+    # 3) Recursive refinement: immersion -> nominalMagnification -> lensNA
+    for idx, config_objective in enumerate(config_objectives):
+        config_id = str(config_objective.get("Id", idx))
+        if config_id in matched_objectives:
+            continue
+
+        candidates = unmatched_objectives
+
+        cfg_imm = _norm_str(config_objective.get("Immersion"))
+        if cfg_imm:
+            candidates = [o for o in candidates if _norm_str(o.getImmersion()) == cfg_imm]
+
+        if len(candidates) > 1:
+            cfg_nommag = _norm_float(config_objective.get("NominalMagnification"))
+            if cfg_nommag is not None:
+                narrowed = [
+                    o for o in candidates
+                    if _norm_float(o.getNominalMagnification()) == cfg_nommag
+                ]
+                if narrowed:
+                    candidates = narrowed
+
+        if len(candidates) > 1:
+            cfg_lens_na = _norm_float(config_objective.get("LensNA"))
+            if cfg_lens_na is not None:
+                narrowed = [
+                    o for o in candidates
+                    if _norm_float(o.getLensNA()) == cfg_lens_na
+                ]
+                if narrowed:
+                    candidates = narrowed
+
+        if len(candidates) == 1:
+            matched = candidates[0]
+            matched_objectives[config_id] = matched.getId()._val
+            unmatched_objectives.remove(matched)
+            print(f"Matched config objective '{config_id}' to existing objective '{matched.getId()._val}'"
+                  " by immersion/nominalMagnification/lensNA.")
+        # if we still have multiple candidates at this point, we cannot decide which one to match, 
+        # # so we skip matching for this config objective and print a warning
+        if len(candidates) > 1:
+            print(f"Could not uniquely match config objective '{config_id}' to existing objectives based"
+                  f" on immersion/nominalMagnification/lensNA. {len(candidates)} candidates remain unmatched.")
+
+    if len(matched_objectives) < len(config_objectives):
+        print("Warning: Not all objectives in the config could be matched to existing objectives of the image. "
+              "Unmatched config objectives will be created anew in OMERO.")
+
+    # end result, dict {"0": omero_objective0_id, "1": omero_objective1_id, ...}
+    return matched_objectives
 
 
 def match_filtersets_to_config(filter_sets, config_filter_sets):
@@ -1368,7 +1612,14 @@ if __name__ == "__main__":
 # - think about mismatches in # of actual objectives/filters/detectors and # in the config
 # - is there a need to select the objective for the image?? There should already be one set,
 #   and if not, how would I know which one?
-# - we have to "build" FilterSets and LightPath from Filters+Dichroic --> internal IDs
-# - LightPath is only attached to channels which are fixed order --> list index matching
-# - FilterSet is attached to channels AND instrument --> list index matching
 # - Multiples like Filters are not being created in the same order on Import of the same Image
+# - rewrite logic for merging of dynamic and static metadata to match desired final format with "Id" keys
+# - possibly refactor the multiple `match_X_to_config` functions into one generic function with 
+#       matching logic based on config keys (e.g. cutIn/cutOut for filters, serialNumber/model for 
+#       everything else) and a priority order of keys to match on, to avoid code duplication 
+#       and ensure consistent matching across different object types
+# - for ever .copyX() rewrite to hydrate the property before with query_service
+# - REMOVE attributes:
+#       - for floats --> set None
+#       - for string --> set ""
+#       - how to delete objects properly --> deleteObject() won't work --> setX(None)
