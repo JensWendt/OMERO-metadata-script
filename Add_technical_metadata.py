@@ -916,8 +916,8 @@ def set_new_metadata(conn, script_params, config):
                 # create new PlaneInfo for each channel and set ExposureTime
                 plane_info = omero.model.PlaneInfoI()
                 print("  no planeInfo object linked to pixels, created new one")
-                time_span = channel.get("ExposureTime", {}).get("value", None)
-                time_unit = find_time_unit(channel.get("ExposureTime", {}).get("unit", None))
+                time_span = channel.get("ExposureTime", {}).get("Value", None)
+                time_unit = find_time_unit(channel.get("ExposureTime", {}).get("Unit", None))
                 exposure_time = omero.model.TimeI(time_span, time_unit)
                 plane_info.setExposureTime(exposure_time)
                 metadata_added+=1
@@ -932,8 +932,8 @@ def set_new_metadata(conn, script_params, config):
         elif len(pixels) > 0:
             plane_infos = pixels[0].copyPlaneInfo()
             for i, plane_info in enumerate(plane_infos):
-                time_span = merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("value", None)
-                time_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("unit", None))
+                time_span = merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Value", None)
+                time_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Unit", None))
                 exposure_time = omero.model.TimeI(time_span, time_unit)
                 plane_info.setExposureTime(exposure_time)
                 metadata_added+=1
@@ -958,236 +958,227 @@ def set_new_metadata(conn, script_params, config):
     message = "DONE"
     return message, image_counter, total_metadata_added
 
+def _rvalue_to_python(value):
+    """Convert OMERO wrappers/enums/rtypes to plain Python values where possible."""
+    if value is None:
+        return None
+    if hasattr(value, "getValue") and callable(value.getValue):
+        try:
+            return value.getValue()
+        except Exception:
+            pass
+    if hasattr(value, "_val"):
+        return value._val
+    return value
+
+
+def _object_field_value(obj, field_name):
+    """Read a field from an OMERO model object via getter naming convention."""
+    getter_name = f"get{field_name}"
+    getter = getattr(obj, getter_name, None)
+    if not callable(getter):
+        return None
+    try:
+        return _rvalue_to_python(getter())
+    except Exception:
+        return None
+
+
+def _normalize_value_for_compare(value):
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    try:
+        return float(text)
+    except Exception:
+        return text.lower()
+
+
+def _values_equal(left, right, tolerance=1e-3):
+    lval = _normalize_value_for_compare(left)
+    rval = _normalize_value_for_compare(right)
+    if lval is None or rval is None:
+        return False
+    if isinstance(lval, float) and isinstance(rval, float):
+        return abs(lval - rval) <= tolerance
+    return lval == rval
+
+
+def _build_stage_for_keys(stage_label, config_keys):
+    """Create a stage matcher that requires all present config keys to match."""
+    def _matcher(config_item, obj):
+        usable_keys = [key for key in config_keys if config_item.get(key) not in (None, "")]
+        if not usable_keys:
+            return False
+        for key in usable_keys:
+            if not _values_equal(_object_field_value(obj, key), config_item.get(key)):
+                return False
+        return True
+    return stage_label, _matcher
+
+
+def _match_config_to_objects(config_items, objects, object_label, stages, unmatched_warning,
+                             no_input_return=None, ambiguous_warning_template=None):
+    """
+    Generic one-to-one matcher from config entries to OMERO objects.
+
+    Returns dict {config_id: omero_object_id} when inputs exist.
+    Returns `no_input_return` when either list is empty to preserve caller behavior.
+    """
+    if not objects or not config_items:
+        return [] if no_input_return is None else no_input_return
+
+    matched = {}
+    unmatched_objects = list(objects)
+
+    for idx, config_item in enumerate(config_items):
+        config_id = str(config_item.get("Id", idx))
+        if config_id in matched:
+            continue
+
+        for stage_label, stage_matcher in stages:
+            candidates = [obj for obj in unmatched_objects if stage_matcher(config_item, obj)]
+            if len(candidates) == 1:
+                obj = candidates[0]
+                matched[config_id] = obj.getId()._val
+                unmatched_objects.remove(obj)
+                print(f"Matched config {object_label} {config_id} to existing {object_label} {obj.getId()._val} by {stage_label}.")
+                break
+            if len(candidates) > 1:
+                if ambiguous_warning_template:
+                    print(ambiguous_warning_template.format(config_id=config_id, count=len(candidates), stage=stage_label))
+                break
+
+    if len(matched) < len(config_items):
+        print(unmatched_warning)
+
+    return matched
+
+
 def match_filters_to_config(conn, filters, config_filters):
     """
-    This is a helper function to match existing Filter objects to the config entries for Filters.
-    It matches them by their Attributes, trying for cutIn/cutOut values first
-    if they are given in the config, otherwise by serialNumber or model.
+    Match existing Filter objects to config Filter entries.
+    Priority: cutIn/cutOut (if present), else SerialNumber, else Model.
     """
     query_service = conn.getQueryService()
 
-    def _get_cut_values(filter):
-        """
-        Helper function to get cutIn and cutOut values for a given Filter object,
-        by using a Query.
-        Returns None if no TransmittanceRange is linked.
-        """
-        tr = filter.getTransmittanceRange()
+    def _get_cut_values(filter_obj):
+        tr = filter_obj.getTransmittanceRange()
         if tr is None:
-            print(f"Filter '{filter.getId()._val}' has no TransmittanceRange linked,"
-                  " cannot use cutIn/cutOut values for matching.")
+            print(f"Filter '{filter_obj.getId()._val}' has no TransmittanceRange linked, cannot use cutIn/cutOut values for matching.")
             return None, None
-        elif tr:
-            tr_id = tr.getId()._val
-            query = f"SELECT tr FROM TransmittanceRange tr WHERE tr.id = {tr_id}"
-            loaded_tr = query_service.findByQuery(query)
-            cutIn = loaded_tr.getCutIn().getValue()
-            cutOut = loaded_tr.getCutOut().getValue()
-            return cutIn, cutOut
-    
-    if not filters or not config_filters:
-        return []
-    matched_filters = {}
+        tr_id = tr.getId()._val
+        query = f"SELECT tr FROM TransmittanceRange tr WHERE tr.id = {tr_id}"
+        loaded_tr = query_service.findByQuery(query)
+        return loaded_tr.getCutIn().getValue(), loaded_tr.getCutOut().getValue()
 
-    for config_filter in config_filters:
-        config_cut_in = config_filter.get("TransmittanceRange", {}).get("CutIn", None)
-        config_cut_out = config_filter.get("TransmittanceRange", {}).get("CutOut", None)
-        for filter in filters:
-            cut_in, cut_out = _get_cut_values(filter)
-            if cut_in is not None and cut_out is not None and config_cut_in is not None and config_cut_out is not None:
-                if abs(cut_in - float(config_cut_in)) < 1e-3 and abs(cut_out - float(config_cut_out)) < 1e-3:
-                    matched_filters[config_filter["Id"]] = filter.getId()._val
-                    print(f"Matched config filter {config_filter["Id"]} to existing filter {filter.getId()._val} by cutIn/cutOut values.")
-                    break
-            else:
-                # fallback matching by serialNumber or model
-                if filter.getSerialNumber() and config_filter.get("SerialNumber") and filter.getSerialNumber().getValue() == config_filter.get("SerialNumber"):
-                    matched_filters[config_filter["Id"]] = filter.getId()._val
-                    print(f"Matched config filter {config_filter["Id"]} to existing filter {filter.getId()._val} by serialNumber.")
-                    break
-                elif filter.getModel() and config_filter.get("Model") and filter.getModel().getValue() == config_filter.get("Model"):
-                    matched_filters[config_filter["Id"]] = filter.getId()._val
-                    print(f"Matched config filter {config_filter["Id"]} to existing filter {filter.getId()._val} by model.")
-                    break
-    
-    if len(matched_filters) < len(config_filters):
-        print("Warning: Not all filters in the config could be matched to existing filters of the image. "
-              "Unmatched config filters will be linked as new filters to the FilterSet.")
-        
-    # end result, dict {"0": omero_filter0_id, "1": omero_filter1_id, ...}
-    return matched_filters
+    cut_cache = {}
+
+    def _cut_stage(config_item, filter_obj):
+        tr_cfg = config_item.get("TransmittanceRange", {})
+        cfg_cut_in = tr_cfg.get("CutIn")
+        cfg_cut_out = tr_cfg.get("CutOut")
+        if cfg_cut_in in (None, "") or cfg_cut_out in (None, ""):
+            return False
+
+        fid = filter_obj.getId()._val
+        if fid not in cut_cache:
+            cut_cache[fid] = _get_cut_values(filter_obj)
+        cut_in, cut_out = cut_cache[fid]
+        if cut_in is None or cut_out is None:
+            return False
+        return _values_equal(cut_in, cfg_cut_in) and _values_equal(cut_out, cfg_cut_out)
+
+    stages = [
+        ("cutIn/cutOut values", _cut_stage),
+        _build_stage_for_keys("serialNumber", ["SerialNumber"]),
+        _build_stage_for_keys("model", ["Model"]),
+    ]
+
+    return _match_config_to_objects(
+        config_items=config_filters,
+        objects=filters,
+        object_label="filter",
+        stages=stages,
+        unmatched_warning=(
+            "Warning: Not all filters in the config could be matched to existing filters of the image. "
+            "Unmatched config filters will be linked as new filters to the FilterSet."
+        ),
+        no_input_return=[]
+    )
+
 
 def match_detectors_to_config(detectors, config_detectors):
     """
-    This is a helper function to match existing Detector objects to the config entries for Detectors.
-    It matches them by their Attributes, trying for serialNumber or model first if they are given in the config.
+    Match existing Detector objects to config Detector entries.
+    Priority: SerialNumber, then Model.
     """
-    matched_detectors = {}
-    if not detectors or not config_detectors:
-        return []
-    
-    for config_detector in config_detectors:
-        for detector in detectors:
-            if detector.getSerialNumber() and config_detector.get("SerialNumber") and detector.getSerialNumber().getValue() == config_detector.get("SerialNumber"):
-                matched_detectors[config_detector["Id"]] = detector.getId()._val
-                print(f"Matched config detector {config_detector["Id"]} to existing detector {detector.getId()._val} by serialNumber.")
-                break
-            elif detector.getModel() and config_detector.get("Model") and detector.getModel().getValue() == config_detector.get("Model"):
-                matched_detectors[config_detector["Id"]] = detector.getId()._val
-                print(f"Matched config detector {config_detector["Id"]} to existing detector {detector.getId()._val} by model.")
-                break
-    
-    if len(matched_detectors) < len(config_detectors):
-        print("Warning: Not all detectors in the config could be matched to existing detectors of the image. "
-              "Unmatched config detectors will be created anew.")
-        
-    # end result, dict {"0": omero_detector0_id, "1": omero_detector1_id, ...}
-    return matched_detectors
+    stages = [
+        _build_stage_for_keys("serialNumber", ["SerialNumber"]),
+        _build_stage_for_keys("model", ["Model"]),
+    ]
+    return _match_config_to_objects(
+        config_items=config_detectors,
+        objects=detectors,
+        object_label="detector",
+        stages=stages,
+        unmatched_warning=(
+            "Warning: Not all detectors in the config could be matched to existing detectors of the image. "
+            "Unmatched config detectors will be created anew."
+        ),
+        no_input_return=[]
+    )
 
 
 def match_objectives_to_config(objectives, config_objectives):
     """
     Match existing Objective objects to config Objective entries.
-
-    Matching priority:
-      1) SerialNumber
-      2) Model
-      3) Immersion -> NominalMagnification -> LensNA refinement
+    Priority: SerialNumber, then Model, then Immersion+NominalMagnification+LensNA.
     """
-    if not objectives or not config_objectives:
-        return {}
-
-    def _norm_str(x):
-        if x is None:
-            return None
-        return str(x).strip().lower()
-
-    def _norm_float(x):
-        if x is None:
-            return None
-        try:
-            return float(x)
-        except Exception:
-            return None
-
-    matched_objectives = {}
-    unmatched_objectives = objectives
-
-    # 1) Match by serial number
-    for idx, config_objective in enumerate(config_objectives):
-        config_id = str(config_objective.get("Id", idx))
-        if config_id in matched_objectives:
-            continue
-        cfg_serial = _norm_str(config_objective.get("SerialNumber"))
-        if not cfg_serial:
-            continue
-        for objective in unmatched_objectives:
-            obj_serial = _norm_str(objective.getSerialNumber())
-            if obj_serial and obj_serial == cfg_serial:
-                matched_objectives[config_id] = objective.getId()._val
-                unmatched_objectives.remove(objective)
-                print(f"Matched config objective '{config_id}' to existing objective '{objective.getId()._val}' by serialNumber.")
-                break
-
-    # 2) Match by model
-    for idx, config_objective in enumerate(config_objectives):
-        config_id = str(config_objective.get("Id", idx))
-        if config_id in matched_objectives:
-            continue
-        cfg_model = _norm_str(config_objective.get("Model"))
-        if not cfg_model:
-            continue
-        for objective in list(unmatched_objectives):
-            obj_model = _norm_str(objective.getModel())
-            if obj_model and obj_model == cfg_model:
-                matched_objectives[config_id] = objective.getId()._val
-                unmatched_objectives.remove(objective)
-                print(f"Matched config objective '{config_id}' to existing objective '{objective.getId()._val}' by model.")
-                break
-
-    # 3) Recursive refinement: immersion -> nominalMagnification -> lensNA
-    for idx, config_objective in enumerate(config_objectives):
-        config_id = str(config_objective.get("Id", idx))
-        if config_id in matched_objectives:
-            continue
-
-        candidates = unmatched_objectives
-
-        cfg_imm = _norm_str(config_objective.get("Immersion"))
-        if cfg_imm:
-            candidates = [o for o in candidates if _norm_str(o.getImmersion()) == cfg_imm]
-
-        if len(candidates) > 1:
-            cfg_nommag = _norm_float(config_objective.get("NominalMagnification"))
-            if cfg_nommag is not None:
-                narrowed = [
-                    o for o in candidates
-                    if _norm_float(o.getNominalMagnification()) == cfg_nommag
-                ]
-                if narrowed:
-                    candidates = narrowed
-
-        if len(candidates) > 1:
-            cfg_lens_na = _norm_float(config_objective.get("LensNA"))
-            if cfg_lens_na is not None:
-                narrowed = [
-                    o for o in candidates
-                    if _norm_float(o.getLensNA()) == cfg_lens_na
-                ]
-                if narrowed:
-                    candidates = narrowed
-
-        if len(candidates) == 1:
-            matched = candidates[0]
-            matched_objectives[config_id] = matched.getId()._val
-            unmatched_objectives.remove(matched)
-            print(f"Matched config objective '{config_id}' to existing objective '{matched.getId()._val}'"
-                  " by immersion/nominalMagnification/lensNA.")
-        # if we still have multiple candidates at this point, we cannot decide which one to match, 
-        # # so we skip matching for this config objective and print a warning
-        if len(candidates) > 1:
-            print(f"Could not uniquely match config objective '{config_id}' to existing objectives based"
-                  f" on immersion/nominalMagnification/lensNA. {len(candidates)} candidates remain unmatched.")
-
-    if len(matched_objectives) < len(config_objectives):
-        print("Warning: Not all objectives in the config could be matched to existing objectives of the image. "
-              "Unmatched config objectives will be created anew in OMERO.")
-
-    # end result, dict {"0": omero_objective0_id, "1": omero_objective1_id, ...}
-    return matched_objectives
+    stages = [
+        _build_stage_for_keys("serialNumber", ["SerialNumber"]),
+        _build_stage_for_keys("model", ["Model"]),
+        _build_stage_for_keys("immersion/nominalMagnification/lensNA", ["Immersion", "NominalMagnification", "LensNA"]),
+    ]
+    return _match_config_to_objects(
+        config_items=config_objectives,
+        objects=objectives,
+        object_label="objective",
+        stages=stages,
+        unmatched_warning=(
+            "Warning: Not all objectives in the config could be matched to existing objectives of the image. "
+            "Unmatched config objectives will be created anew in OMERO."
+        ),
+        no_input_return={},
+        ambiguous_warning_template=(
+            "Could not uniquely match config objective '{config_id}' to existing objectives based on {stage}. "
+            "{count} candidates remain unmatched."
+        )
+    )
 
 
 def match_filtersets_to_config(filter_sets, config_filter_sets):
     """
     Match existing FilterSet objects to config FilterSet entries.
-    Matching priority:
-      1) SerialNumber
-      2) Model
+    Priority: SerialNumber, then Model.
     """
-    matched_filter_sets = {}
-    if not filter_sets or not config_filter_sets:
-        return {}
-
-    for config_filter_set in config_filter_sets:
-        config_id = str(config_filter_set.get("Id"))
-        for filter_set in filter_sets:
-            if (filter_set.getSerialNumber() and config_filter_set.get("SerialNumber") and
-                    filter_set.getSerialNumber().getValue() == config_filter_set.get("SerialNumber")):
-                matched_filter_sets[config_id] = filter_set.getId()._val
-                print(f"Matched config filterSet {config_id} to existing filterSet {filter_set.getId()._val} by serialNumber.")
-                break
-            if (filter_set.getModel() and config_filter_set.get("Model") and
-                    filter_set.getModel().getValue() == config_filter_set.get("Model")):
-                matched_filter_sets[config_id] = filter_set.getId()._val
-                print(f"Matched config filterSet {config_id} to existing filterSet {filter_set.getId()._val} by model.")
-                break
-
-    if len(matched_filter_sets) < len(config_filter_sets):
-        print("Warning: Not all filterSets in the config could be matched to existing filterSets of the image. "
-              "Unmatched config filterSets will be created anew.")
-
-    # end result, dict {"0": omero_filterset0_id, "1": omero_filterset1_id, ...}
-    return matched_filter_sets
+    stages = [
+        _build_stage_for_keys("serialNumber", ["SerialNumber"]),
+        _build_stage_for_keys("model", ["Model"]),
+    ]
+    return _match_config_to_objects(
+        config_items=config_filter_sets,
+        objects=filter_sets,
+        object_label="filterSet",
+        stages=stages,
+        unmatched_warning=(
+            "Warning: Not all filterSets in the config could be matched to existing filterSets of the image. "
+            "Unmatched config filterSets will be created anew."
+        ),
+        no_input_return={}
+    )
 
 def get_attribute_presence(obj, attr_map):
     """Return True/False for each config key depending on attribute presence."""
@@ -1751,20 +1742,10 @@ if __name__ == "__main__":
 # ToDos:
 # - check if I can remove the "Series Metadata" section from the original metadata GUI
 # - why is there a duplicate line "Serial number" for Microscope in the GUI???
-# - Filterset for Channel
-# - proper matching logic for detectors and channels
 # - refactor match_dynamic_metadata to just print keys it didnt find, omit the missing_keys return
 # - check logic for unnecessary savings of objects
-# - check how to order of detectors/objectives/etc. is determined while GETTING and SETTING
 # - come up with a logic to not dynamically/statically SET values but REMOVE them (DeltaT for example)
-# - with DeltaT as example come up with logic for Units --> "Value":"02", "Unit":"s"
-# - put in README.md that the config has to be written with the order in mind that we apply 
-#   to multiples (objectives, filters, filterSets, detectors) --> match them with sorted by ID 
-# - think about mismatches in # of actual objectives/filters/detectors and # in the config
-# - is there a need to select the objective for the image?? There should already be one set,
-#   and if not, how would I know which one?
 # - Multiples like Filters are not being created in the same order on Import of the same Image
-# - rewrite logic for merging of dynamic and static metadata to match desired final format with "Id" keys
 # - possibly refactor the multiple `match_X_to_config` functions into one generic function with 
 #       matching logic based on config keys (e.g. cutIn/cutOut for filters, serialNumber/model for 
 #       everything else) and a priority order of keys to match on, to avoid code duplication 
