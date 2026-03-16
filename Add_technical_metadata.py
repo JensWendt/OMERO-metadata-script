@@ -138,6 +138,8 @@ IMAGE_ATTRS = {
     "Description": "description"
 }
 
+MULTIPLE_LIST_NODES = {"Objective", "Detector", "Filter", "FilterSet", "Channel"}
+
 
 def set_new_metadata(conn, script_params, config):
 
@@ -165,8 +167,9 @@ def set_new_metadata(conn, script_params, config):
         # resolve dynamic section
         resolved_dynamic, missing_dynamic = match_dynamic_metadata(structured_annotations,config.get("Dynamic", {}))
 
-        # merge with static section (failsafe enabled)
-        merged_metadata, conflicts = merge_static_dynamic_metadata(config.get("Static", {}),resolved_dynamic)
+        # merge with static section (static values win over dynamic values)
+        merged_metadata, conflicts = merge_static_dynamic_metadata(config.get("Static", {}), resolved_dynamic)
+        merged_metadata = resolve_cross_references(merged_metadata)
 
         #start with the instrument which links all together
         image = conn.getObject("Image", image_id)
@@ -333,9 +336,6 @@ def set_new_metadata(conn, script_params, config):
 
         # check if we need to touch Objectives at all
         if "Objective" in merged_metadata:
-            # get hydrated instrument
-            query = f"SELECT inst FROM Instrument inst JOIN FETCH inst.objective o WHERE inst.id = {instrument.getId()._val}"
-            instrument = query_service.findByQuery(query)
             # get objectives --> order changes
             objectives = instrument.copyObjective()
             matched_objectives = {}
@@ -456,9 +456,6 @@ def set_new_metadata(conn, script_params, config):
         if "Filter" in merged_metadata:
             # get Filters from the instrument
             # WARNING: There can exist Filter without TransmittanceRange -> not cutIn/cutOut values
-            # get hydrated instrument
-            query = f"SELECT inst FROM Instrument inst JOIN FETCH inst.filter f WHERE inst.id = {instrument.getId()._val}"
-            instrument = query_service.findByQuery(query)
 
             filters = instrument.copyFilter()
             existing_metadata = {}
@@ -557,9 +554,6 @@ def set_new_metadata(conn, script_params, config):
 
         # check if we need to touch FilterSets at all
         if "FilterSet" in merged_metadata:
-            # get hydrated instrument
-            query = f"SELECT inst FROM Instrument inst JOIN FETCH inst.filterSet fs WHERE inst.id = {instrument.getId()._val}"
-            instrument = query_service.findByQuery(query)
             filter_sets = instrument.copyFilterSet()
             matched_filter_sets = {}
 
@@ -631,7 +625,7 @@ def set_new_metadata(conn, script_params, config):
                         # ASSUMPTION: the Filters are already set/handled
                         if filters and matched_filters:
                             # removing the links to the old filters
-                            links = filter_set.copyExctitationFilterLink()
+                            links = filter_set.copyExcitationFilterLink()
                             for link in links:
                                 filter_set.removeFilterSetExcitationFilterLinkFromBoth(link, bothSides=True)
                             config_filter_ids = value
@@ -697,29 +691,29 @@ def set_new_metadata(conn, script_params, config):
                 elif key == "PhysicalSizeX":
                     pixels = image.getPrimaryPixels()
                     pixel_size_x = LengthI()
-                    pixel_size_x.value = float(value["value"])
-                    pixel_size_x.unit = types_service.getEnumeration("UnitsLength", value["unit"])
+                    pixel_size_x.value = float(value["Value"])
+                    pixel_size_x.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeX(pixel_size_x)
                     metadata_added+=1
                 elif key == "PhysicalSizeY":
                     pixels = image.getPrimaryPixels()
                     pixel_size_y = LengthI()
-                    pixel_size_y.value = float(value["value"])
-                    pixel_size_y.unit = types_service.getEnumeration("UnitsLength", value["unit"])
+                    pixel_size_y.value = float(value["Value"])
+                    pixel_size_y.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeY(pixel_size_y)
                     metadata_added+=1
                 elif key == "PhysicalSizeZ":
                     pixels = image.getPrimaryPixels()
                     pixel_size_z = LengthI()
-                    pixel_size_z.value = float(value["value"])
-                    pixel_size_z.unit = types_service.getEnumeration("UnitsLength", value["unit"])
+                    pixel_size_z.value = float(value["Value"])
+                    pixel_size_z.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeZ(pixel_size_z)
                     metadata_added+=1
                 elif key == "TimeIncrement":
                     pixels = image.getPrimaryPixels()
                     time_increment = TimeI()
-                    time_increment.value = float(value["value"])
-                    time_increment.unit = types_service.getEnumeration("UnitsTime", value["unit"])
+                    time_increment.value = float(value["Value"])
+                    time_increment.unit = types_service.getEnumeration("UnitsTime", value["Unit"])
                     pixels.setTimeIncrement(time_increment)
                     metadata_added+=1
                 elif key == "Objective":
@@ -804,7 +798,7 @@ def set_new_metadata(conn, script_params, config):
                     if not detector_settings:
                         # create new detectorSettings, if None are found
                         detector_settings = DetectorSettingsI()
-                    for k, v in key.items():
+                    for k, v in value.items():
                         if k == "Voltage":
                             detector_settings.setVoltage(rdouble(float(v)))
                             metadata_added+=1
@@ -845,7 +839,7 @@ def set_new_metadata(conn, script_params, config):
                     if not lightpath:
                         lightpath = LightPathI()
                         lightpath.setInstrument(instrument)
-                    for k, v in key.items():
+                    for k, v in value.items():
                         if k == "ExcitationFilter":
                             # ASSUMPTION: the Filters are already set/handled
                             if filters and matched_filters:
@@ -905,7 +899,6 @@ def set_new_metadata(conn, script_params, config):
 
         # access PlaneInfo to set ExposureTime
         # hydrate the PlaneInfoSeq with a query for Pixels
-        query_service = conn.getQueryService()
         params = omero.sys.ParametersI()
         params.addId(image_id)
         # this would enable the Query across groups
@@ -1327,18 +1320,23 @@ def match_dynamic_metadata(structured_annotations, config_json):
 
     def _normalize_measurement(spec_resolved):
         """
-        {"Name": x, "Formula": "/1000", "Unit": "ms"} -> {"value": y, "unit": "ms"}
+        {"Name"|"Value": x, "Formula": "/1000", "Unit"|"unit": "ms"} -> {"value": y, "unit": "ms"}
         """
-        if not (isinstance(spec_resolved, dict) and "Name" in spec_resolved and "Unit" in spec_resolved):
+        if not isinstance(spec_resolved, dict):
             return spec_resolved
 
-        value = spec_resolved["Name"]
+        value_key = "Name" if "Name" in spec_resolved else ("Value" if "Value" in spec_resolved else None)
+        unit_key = "Unit" if "Unit" in spec_resolved else ("unit" if "unit" in spec_resolved else None)
+        if value_key is None or unit_key is None:
+            return spec_resolved
+
+        value = spec_resolved[value_key]
         if "Formula" in spec_resolved:
             value = apply_formula(value, spec_resolved["Formula"])
 
-        normalized = {"value": value, "unit": spec_resolved["Unit"]}
+        normalized = {"value": value, "unit": spec_resolved[unit_key]}
         for k, v in spec_resolved.items():
-            if k not in {"Name", "Formula", "Unit"}:
+            if k not in {"Name", "Value", "Formula", "Unit", "unit"}:
                 normalized[k] = v
         return normalized
 
@@ -1358,10 +1356,12 @@ def match_dynamic_metadata(structured_annotations, config_json):
                 continue
 
             # A) measurement object with Name/Formula/Unit
-            if isinstance(spec, dict) and "Name" in spec:
-                raw_values = _collect_prefixed_values(spec["Name"])
+            if isinstance(spec, dict) and ("Name" in spec or "Value" in spec):
+                value_key = "Name" if "Name" in spec else "Value"
+                unit_key = "Unit" if "Unit" in spec else ("unit" if "unit" in spec else None)
+                raw_values = _collect_prefixed_values(spec[value_key])
                 if not raw_values:
-                    missing_keys.append(spec["Name"])
+                    missing_keys.append(spec[value_key])
                     continue
 
                 values = []
@@ -1369,8 +1369,8 @@ def match_dynamic_metadata(structured_annotations, config_json):
                     value = raw_val
                     if "Formula" in spec:
                         value = apply_formula(value, spec["Formula"])
-                    if "Unit" in spec:
-                        value = {"value": value, "unit": spec["Unit"]}
+                    if unit_key is not None:
+                        value = {"value": value, "unit": spec[unit_key]}
                     values.append(value)
 
                 resolved_fields[field] = values
@@ -1453,75 +1453,226 @@ def match_dynamic_metadata(structured_annotations, config_json):
 
 def merge_static_dynamic_metadata(static_metadata, resolved_dynamic_metadata):
     """
-    Deep-merge static + resolved dynamic metadata.
+    Deep-merge static + resolved dynamic metadata with static priority.
 
-        Special case:
-        - If static is a dict and dynamic is a list of dicts (e.g. Channel/Objectives),
-      static dict is merged into every list item.
+    Rules:
+    - Nodes that can be multiples are always lists in the merged structure.
+    - List entries are merged by Id (or fallback to index-based synthetic Id).
+    - For conflicting scalar values, static values win.
 
     Returns: (merged_metadata, conflicts)
     """
     conflicts = []
 
-    def _merge_static_dict_into_dynamic_list(static_dict, dynamic_list, path):
-        merged_list = []
-        for i, item in enumerate(dynamic_list):
-            item_path = f"{path}[{i}]"
+    def _normalize_multiple_nodes(node):
+        if isinstance(node, dict):
+            out = {}
+            for k, v in node.items():
+                normalized_value = _normalize_multiple_nodes(v)
+                if k in MULTIPLE_LIST_NODES and isinstance(normalized_value, dict):
+                    out[k] = [normalized_value]
+                elif k in MULTIPLE_LIST_NODES and normalized_value is None:
+                    out[k] = []
+                else:
+                    out[k] = normalized_value
+            return out
+        if isinstance(node, list):
+            return [_normalize_multiple_nodes(x) for x in node]
+        return copy.deepcopy(node)
+
+    def _ensure_ids_for_multiple_nodes(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k in MULTIPLE_LIST_NODES and isinstance(v, list):
+                    for idx, item in enumerate(v):
+                        if isinstance(item, dict) and "Id" not in item:
+                            item["Id"] = str(idx)
+                _ensure_ids_for_multiple_nodes(v)
+        elif isinstance(node, list):
+            for item in node:
+                _ensure_ids_for_multiple_nodes(item)
+
+    def _merge_list_by_id(static_list, dynamic_list, path):
+        def _item_key(item, idx):
             if isinstance(item, dict):
-                merged_list.append(merge(static_dict, item, item_path))
+                if "Id" in item:
+                    return str(item.get("Id"))
+                return f"__index_{idx}"
+            return f"__scalar_{idx}"
+
+        static_map = {_item_key(item, i): item for i, item in enumerate(static_list)}
+        dynamic_map = {_item_key(item, i): item for i, item in enumerate(dynamic_list)}
+
+        merged_keys = list(static_map.keys())
+        for key in dynamic_map:
+            if key not in static_map:
+                merged_keys.append(key)
+
+        merged_list = []
+        for key in merged_keys:
+            if key in static_map and key in dynamic_map:
+                merged_list.append(merge(static_map[key], dynamic_map[key], f"{path}[{key}]"))
+            elif key in static_map:
+                merged_list.append(copy.deepcopy(static_map[key]))
             else:
-                conflicts.append(item_path)
-                raise ValueError(
-                    f"Metadata conflict at '{item_path}': "
-                    f"expected dict item in dynamic list, got {type(item).__name__}"
-                )
+                merged_list.append(copy.deepcopy(dynamic_map[key]))
         return merged_list
 
     def merge(static_node, dynamic_node, path=""):
-        # dict + dict -> recursive merge
+        if static_node is None:
+            return copy.deepcopy(dynamic_node)
+        if dynamic_node is None:
+            return copy.deepcopy(static_node)
+
         if isinstance(static_node, dict) and isinstance(dynamic_node, dict):
-            merged = copy.deepcopy(static_node)
-            for key, d_val in dynamic_node.items():
+            merged = {}
+            all_keys = list(static_node.keys())
+            for key in dynamic_node.keys():
+                if key not in merged and key not in all_keys:
+                    all_keys.append(key)
+
+            for key in all_keys:
                 next_path = f"{path}.{key}" if path else key
-
-                if key not in merged:
-                    merged[key] = copy.deepcopy(d_val)
-                    continue
-
-                s_val = merged[key]
-
-                if isinstance(s_val, dict) and isinstance(d_val, dict):
-                    merged[key] = merge(s_val, d_val, next_path)
-
-                # Special case: static dict + dynamic list (Channel pattern)
-                elif isinstance(s_val, dict) and isinstance(d_val, list):
-                    merged[key] = _merge_static_dict_into_dynamic_list(s_val, d_val, next_path)
-
+                if key in static_node and key in dynamic_node:
+                    merged[key] = merge(static_node[key], dynamic_node[key], next_path)
+                elif key in static_node:
+                    merged[key] = copy.deepcopy(static_node[key])
                 else:
-                    conflicts.append(next_path)
-                    raise ValueError(
-                        f"Metadata conflict at '{next_path}': "
-                        f"static={s_val!r}, dynamic={d_val!r}"
-                    )
-
+                    merged[key] = copy.deepcopy(dynamic_node[key])
             return merged
 
-        # Root-level special case too
+        if isinstance(static_node, list) and isinstance(dynamic_node, list):
+            return _merge_list_by_id(static_node, dynamic_node, path or "<root>")
+
+        if isinstance(static_node, list) and isinstance(dynamic_node, dict):
+            dynamic_list = [dynamic_node]
+            return _merge_list_by_id(static_node, dynamic_list, path or "<root>")
+
         if isinstance(static_node, dict) and isinstance(dynamic_node, list):
-            return _merge_static_dict_into_dynamic_list(static_node, dynamic_node, path or "<root>")
+            static_list = [static_node]
+            return _merge_list_by_id(static_list, dynamic_node, path or "<root>")
 
-        # non-dict mismatch
-        if static_node != dynamic_node:
+        if type(static_node) != type(dynamic_node):
             conflicts.append(path or "<root>")
-            raise ValueError(
-                f"Metadata conflict at '{path or '<root>'}': "
-                f"static={static_node!r}, dynamic={dynamic_node!r}"
-            )
 
+        # Static value always has priority for scalar conflicts.
         return copy.deepcopy(static_node)
 
-    merged_metadata = merge(static_metadata or {}, resolved_dynamic_metadata or {})
+    static_norm = _normalize_multiple_nodes(static_metadata or {})
+    dynamic_norm = _normalize_multiple_nodes(resolved_dynamic_metadata or {})
+    _ensure_ids_for_multiple_nodes(static_norm)
+    _ensure_ids_for_multiple_nodes(dynamic_norm)
+
+    merged_metadata = merge(static_norm, dynamic_norm)
+    _ensure_ids_for_multiple_nodes(merged_metadata)
     return merged_metadata, conflicts
+
+
+def resolve_cross_references(merged_metadata):
+    """
+    Resolve object references in merged metadata to Id strings.
+
+    Supported references:
+    - Channel[].DetectorSettings.Detector  -> Detector[].Id
+    - Channel[].FilterSet                  -> FilterSet[].Id
+    - Image.Objective                      -> Objective[].Id
+
+    If no match or multiple matches are found, a warning is printed and the
+    unresolved reference key is removed.
+    """
+    if not isinstance(merged_metadata, dict):
+        return merged_metadata
+
+    def _resolve_reference_value(ref_value, candidates, label):
+        if not isinstance(candidates, list) or not candidates:
+            print(f"Warning: Could not resolve {label}: no candidates available.")
+            return None
+
+        if isinstance(ref_value, str):
+            matches = [c for c in candidates if isinstance(c, dict) and str(c.get("Id")) == str(ref_value)]
+            if len(matches) == 1:
+                return str(matches[0].get("Id"))
+            if len(matches) == 0:
+                print(f"Warning: Could not resolve {label}: '{ref_value}' does not match any Id.")
+            else:
+                print(f"Warning: Could not resolve {label}: multiple matches for Id '{ref_value}'.")
+            return None
+
+        if isinstance(ref_value, dict):
+            provided = {k: v for k, v in ref_value.items() if v is not None and str(v) != ""}
+            if not provided:
+                print(f"Warning: Could not resolve {label}: empty reference spec.")
+                return None
+
+            matches = []
+            for candidate in candidates:
+                if not isinstance(candidate, dict):
+                    continue
+                ok = True
+                for key, value in provided.items():
+                    if str(candidate.get(key)) != str(value):
+                        ok = False
+                        break
+                if ok:
+                    matches.append(candidate)
+
+            if len(matches) == 1:
+                return str(matches[0].get("Id"))
+            if len(matches) == 0:
+                print(f"Warning: Could not resolve {label}: no match for {provided}.")
+            else:
+                print(f"Warning: Could not resolve {label}: multiple matches for {provided}.")
+            return None
+
+        print(f"Warning: Could not resolve {label}: unsupported reference value '{ref_value}'.")
+        return None
+
+    detectors = merged_metadata.get("Detector", [])
+    filter_sets = merged_metadata.get("FilterSet", [])
+    objectives = merged_metadata.get("Objective", [])
+
+    channels = merged_metadata.get("Channel", [])
+    if isinstance(channels, list):
+        for i, channel in enumerate(channels):
+            if not isinstance(channel, dict):
+                continue
+
+            det_settings = channel.get("DetectorSettings")
+            if isinstance(det_settings, dict) and "Detector" in det_settings:
+                resolved_detector_id = _resolve_reference_value(
+                    det_settings.get("Detector"),
+                    detectors,
+                    f"Channel[{i}].DetectorSettings.Detector"
+                )
+                if resolved_detector_id is None:
+                    det_settings.pop("Detector", None)
+                else:
+                    det_settings["Detector"] = resolved_detector_id
+
+            if "FilterSet" in channel:
+                resolved_filterset_id = _resolve_reference_value(
+                    channel.get("FilterSet"),
+                    filter_sets,
+                    f"Channel[{i}].FilterSet"
+                )
+                if resolved_filterset_id is None:
+                    channel.pop("FilterSet", None)
+                else:
+                    channel["FilterSet"] = resolved_filterset_id
+
+    image_node = merged_metadata.get("Image")
+    if isinstance(image_node, dict) and "Objective" in image_node:
+        resolved_objective_id = _resolve_reference_value(
+            image_node.get("Objective"),
+            objectives,
+            "Image.Objective"
+        )
+        if resolved_objective_id is None:
+            image_node.pop("Objective", None)
+        else:
+            image_node["Objective"] = resolved_objective_id
+
+    return merged_metadata
 
 def run_script():
     """
@@ -1618,7 +1769,6 @@ if __name__ == "__main__":
 #       matching logic based on config keys (e.g. cutIn/cutOut for filters, serialNumber/model for 
 #       everything else) and a priority order of keys to match on, to avoid code duplication 
 #       and ensure consistent matching across different object types
-# - for ever .copyX() rewrite to hydrate the property before with query_service
 # - REMOVE attributes:
 #       - for floats --> set None
 #       - for string --> set ""

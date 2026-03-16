@@ -39,7 +39,7 @@
 				"Multiple":true,
 				"ContrastMethod":"Information|Image|Channel|ContrastMethod #",
 				"ExposureTime":{
-					"Name":"Information|Image|Channel|ExposureTime #",
+					"Value":"Information|Image|Channel|ExposureTime #",
 					"Formula":"/1000000",
 					"Unit":"ms"
 				}
@@ -51,7 +51,6 @@
 			"Image":{
 				"Name":"MyImage",
 				"Description":"This is a description of my image.",
-				"AcquisitionDate":"2024-06-01T12:00:00",
 				"Objective":"0"
 			},
 			"Objective":[
@@ -189,8 +188,8 @@
 				{
 				"ContrastMethod": "Brightfield",
 				"ExposureTime": {
-					"value": 10.105,
-					"unit": "ms"
+					"Value": "10.105",
+					"Unit": "ms"
 					},
 				"LightPath": {
 					"ExcitationFilter": ["0"],
@@ -209,49 +208,58 @@
 					}
 				},
 				{
-				"ContrastMethod": "Fluorescence",
+				"ContrastMethod": "REMOVE",
 				"ExposureTime": {
-					"value": 80.0,
-					"unit": "ms"
+					"Value": "80.0",
+					"Unit": "ms"
 					},
 				"LightPath": {
 					"ExcitationFilter": "2",
 					"EmissionFilter": "3"
 					},
 				"FilterSet":"2"
-
 				},
 				{
-				"ContrastMethod": "Fluorescence",
 				"ExposureTime": {
-					"value": 10.0,
-					"unit": "ms"
+					"Value": "10.0",
+					"Unit": "ms"
 					}
 				},
 				{
-				"ContrastMethod": "Fluorescence",
 				"ExposureTime": {
-					"value": 5.0,
-					"unit": "ms"
+					"Value": "5.0",
+					"Unit": "ms"
 					}
 				},
 				{
-				"ContrastMethod": "Fluorescence",
 				"ExposureTime": {
-					"value": 10.0,
-					"unit": "ms"
+					"Value": "10.0",
+					"Unit": "ms"
 					}
 				},
 				{
-				"ContrastMethod": "Fluorescence",
 				"ExposureTime": {
-					"value": 1000.0,
-					"unit": "ms"
+					"Value": "1000.0",
+					"Unit": "ms"
 					}
 				}
 			]
 		},
 		"Dynamic":{
+			"Channel":{
+				"Multiple":true,
+				"ContrastMethod":"Information|Image|Channel|ContrastMethod #",
+				"DetectorSettings":{
+					"Binning":"Information|Image|Channel|Binning #",
+					"Gain":"Information|Image|Channel|Gain #",
+					"ReadoutRate":"Information|Image|Channel|ReadoutRate #",
+					"Voltage":"Information|Image|Channel|Voltage #",
+					"Zoom":"Information|Image|Channel|Zoom #",
+					"Detector":{
+						"Model":"Information|Image|Channel|Detector|Id #"
+					}
+				}
+		}
 		}
 	}
 }
