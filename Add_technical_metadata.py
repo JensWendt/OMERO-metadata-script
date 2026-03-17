@@ -468,7 +468,7 @@ def set_new_metadata(conn, script_params, config):
                         metadata_added+=1
                     elif key == "WorkingDistance":
                         wd = LengthI()
-                        wd.setValue(float(value))
+                        wd.setValue(rdouble(float(value)))
                         wd.setUnit(UnitsLength.MICROMETER)
                         objective.setWorkingDistance(wd)
                         metadata_added+=1
@@ -748,28 +748,28 @@ def set_new_metadata(conn, script_params, config):
                 elif key == "PhysicalSizeX":
                     pixels = image.getPrimaryPixels()
                     pixel_size_x = LengthI()
-                    pixel_size_x.value = float(value["Value"])
+                    pixel_size_x.value = rdouble(float(value["Value"]))
                     pixel_size_x.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeX(pixel_size_x)
                     metadata_added+=1
                 elif key == "PhysicalSizeY":
                     pixels = image.getPrimaryPixels()
                     pixel_size_y = LengthI()
-                    pixel_size_y.value = float(value["Value"])
+                    pixel_size_y.value = rdouble(float(value["Value"]))
                     pixel_size_y.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeY(pixel_size_y)
                     metadata_added+=1
                 elif key == "PhysicalSizeZ":
                     pixels = image.getPrimaryPixels()
                     pixel_size_z = LengthI()
-                    pixel_size_z.value = float(value["Value"])
+                    pixel_size_z.value = rdouble(float(value["Value"]))
                     pixel_size_z.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeZ(pixel_size_z)
                     metadata_added+=1
                 elif key == "TimeIncrement":
                     pixels = image.getPrimaryPixels()
                     time_increment = TimeI()
-                    time_increment.value = float(value["Value"])
+                    time_increment.value = rdouble(float(value["Value"]))
                     time_increment.unit = types_service.getEnumeration("UnitsTime", value["Unit"])
                     pixels.setTimeIncrement(time_increment)
                     metadata_added+=1
@@ -812,7 +812,7 @@ def set_new_metadata(conn, script_params, config):
                     metadata_added+=1
                 elif key == "PinHoleSize":
                     pin_hole_size = LengthI()
-                    pin_hole_size.value = float(value)
+                    pin_hole_size.value = rdouble(float(value))
                     pin_hole_size.unit = UnitsLength.MICROMETER
                     logical_channel.setPinHoleSize(pin_hole_size)
                     metadata_added+=1
@@ -826,13 +826,13 @@ def set_new_metadata(conn, script_params, config):
                     metadata_added+=1
                 elif key == "ExcitationWavelength":
                     excitation_wavelength = LengthI()
-                    excitation_wavelength.value = float(value)
+                    excitation_wavelength.value = rdouble(float(value))
                     excitation_wavelength.unit = UnitsLength.NANOMETER
                     logical_channel.setExcitationWave(excitation_wavelength)
                     metadata_added+=1
                 elif key == "EmissionWavelength":
                     emission_wavelength = LengthI()
-                    emission_wavelength.value = float(value)
+                    emission_wavelength.value = rdouble(float(value))
                     emission_wavelength.unit = UnitsLength.NANOMETER
                     logical_channel.setEmissionWave(emission_wavelength)
                     metadata_added+=1
@@ -974,13 +974,13 @@ def set_new_metadata(conn, script_params, config):
                 # create new PlaneInfo for each channel and set ExposureTime
                 plane_info = omero.model.PlaneInfoI()
                 print("  no planeInfo object linked to pixels, created new one")
-                exposuretime_span = channel.get("ExposureTime", {}).get("Value", None)
+                exposuretime_span = rdouble(float(channel.get("ExposureTime", {}).get("Value", None)))
                 exposuretime_unit = find_time_unit(channel.get("ExposureTime", {}).get("Unit", None))
                 if exposuretime_span is not None and exposuretime_unit is not None:
                     exposure_time = omero.model.TimeI(exposuretime_span, exposuretime_unit)
                     plane_info.setExposureTime(exposure_time)
                     metadata_added+=1
-                delta_T_span = channel.get("DeltaT", {}).get("Value", None)
+                delta_T_span = rdouble(float(channel.get("DeltaT", {}).get("Value", None)))
                 delta_T_unit = find_time_unit(channel.get("DeltaT", {}).get("Unit", None))
                 if delta_T_span is not None and delta_T_unit is not None:
                     delta_T = omero.model.TimeI(delta_T_span, delta_T_unit)
@@ -1842,7 +1842,6 @@ if __name__ == "__main__":
 # - why is there a duplicate line "Serial number" for Microscope in the GUI???
 # - refactor match_dynamic_metadata to just print keys it didnt find, omit the missing_keys return
 # - check logic for unnecessary savings of objects
-# - come up with a logic to not dynamically/statically SET values but REMOVE them (DeltaT for example)
 # - REMOVE attributes:
 #       - setattr(obj, attr, None)
 #       - for enum types: set to "Unknown" (true "Deletion" not possible, gets displayed as "Unknown" in the GUI))
