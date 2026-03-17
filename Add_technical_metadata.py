@@ -141,29 +141,21 @@ IMAGE_ATTRS = {
 MULTIPLE_LIST_NODES = {"Objective", "Detector", "Filter", "FilterSet", "Channel"}
 DELETE_MARKER = "DELETE"
 
-MICROSCOPE_ENUM_KEYS = {
-    "Type": "MicroscopeType",
-}
+MICROSCOPE_ENUM_KEYS = {"Type": "MicroscopeType",}
 
-DETECTOR_ENUM_KEYS = {
-    "Type": "DetectorType",
-}
+DETECTOR_ENUM_KEYS = {"Type": "DetectorType",}
 
-OBJECTIVE_ENUM_KEYS = {
-    "Immersion": "Immersion",
-    "Correction": "Correction",
-}
+OBJECTIVE_ENUM_KEYS = {"Immersion": "Immersion","Correction": "Correction",}
 
-FILTER_ENUM_KEYS = {
-    "Type": "FilterType",
-}
+FILTER_ENUM_KEYS = {"Type": "FilterType",}
 
-LOGICAL_CHANNEL_ENUM_KEYS = {
-    "Illumination": "Illumination",
+LOGICAL_CHANNEL_ENUM_KEYS = {"Illumination": "Illumination",
     "ContrastMethod": "ContrastMethod",
-    "AcquisitionMode": "AcquisitionMode",
-}
+    "AcquisitionMode": "AcquisitionMode",}
 
+#################
+# Main function #
+#################
 
 def set_new_metadata(conn, script_params, config):
 
@@ -663,17 +655,12 @@ def set_new_metadata(conn, script_params, config):
 
                 # loop through filterSets in the config
                 for key, value in config_filter_set.items():
-                    if not _should_update(
-                        overwrite,
-                        existing_metadata,
-                        key,
-                        value=value,
-                        obj=filter_set,
-                        attr_map=FILTER_SET_ATTRS,
-                        types_service=types_service,
-                        enum_key_map=None
-                    ):
+                    # check if we should update/delete the attribute
+                    if not _should_update(overwrite,existing_metadata,key,
+                        value=value,obj=filter_set,attr_map=FILTER_SET_ATTRS,
+                        types_service=types_service,enum_key_map=None):
                         continue
+
                     if key == "Manufacturer":
                         filter_set.setManufacturer(wrap(value))
                         metadata_added+=1
@@ -744,23 +731,15 @@ def set_new_metadata(conn, script_params, config):
         if "Image" in merged_metadata:
             existing_metadata = _get_attribute_presence(image, IMAGE_ATTRS)
             for key, value in merged_metadata.get("Image", {}).items():
-                if not _should_update(
-                    overwrite,
-                    existing_metadata,
-                    key,
-                    value=value,
-                    obj=image,
-                    attr_map=IMAGE_ATTRS,
-                    types_service=types_service,
-                    enum_key_map=None
-                ):
+                # check if we should update/delete the attribute
+                if not _should_update(overwrite,existing_metadata,key,
+                    value=value,obj=image,attr_map=IMAGE_ATTRS,
+                    types_service=types_service,enum_key_map=None):
                     continue
+
                 if key == "Name":
                     image.setName(wrap(value))
                     metadata_added+=1
-                # elif key == "Description":
-                #     image.setDescription(wrap(value))
-                #     metadata_added+=1
                 # elif key == "AcquisitionDate":
                 #     # assuming the date is in ISO format
                 #     acquisition_date = datetime.fromisoformat(value)
@@ -822,17 +801,12 @@ def set_new_metadata(conn, script_params, config):
             # we assume that there has to be a logical channel for each channel
             ch = merged_metadata["Channel"][i]
             for key, value in ch.items():
-                if not _should_update(
-                    overwrite,
-                    existing_metadata,
-                    key,
-                    value=value,
-                    obj=logical_channel,
-                    attr_map=LOGICAL_CHANNEL_ATTRS,
-                    types_service=types_service,
-                    enum_key_map=LOGICAL_CHANNEL_ENUM_KEYS
-                ):
+                # check if we should update/delete the attribute
+                if not _should_update(overwrite,existing_metadata,key,
+                    value=value,obj=logical_channel,attr_map=LOGICAL_CHANNEL_ATTRS,
+                    types_service=types_service,enum_key_map=LOGICAL_CHANNEL_ENUM_KEYS):
                     continue
+
                 if key == "Name":
                     logical_channel.setName(wrap(value))
                     metadata_added+=1
@@ -988,11 +962,8 @@ def set_new_metadata(conn, script_params, config):
         # hydrate the PlaneInfoSeq with a query for Pixels
         params = omero.sys.ParametersI()
         params.addId(image_id)
-        # this would enable the Query across groups
-        # but should not be necessary for the script
-        #conn.SERVICE_OPTS.setOmeroGroup(-1)
         query = "SELECT p FROM Image i JOIN i.pixels p JOIN FETCH p.planeInfo pi WHERE i.id = :id"
-        pixels= query_service.findAllByQuery(query, params)        
+        pixels= query_service.findAllByQuery(query, params)
         # query returns empty list if no PlaneInfo exists
 
         # then we have to create new PlaneInfo objects for each channel
@@ -1003,11 +974,18 @@ def set_new_metadata(conn, script_params, config):
                 # create new PlaneInfo for each channel and set ExposureTime
                 plane_info = omero.model.PlaneInfoI()
                 print("  no planeInfo object linked to pixels, created new one")
-                time_span = channel.get("ExposureTime", {}).get("Value", None)
-                time_unit = find_time_unit(channel.get("ExposureTime", {}).get("Unit", None))
-                exposure_time = omero.model.TimeI(time_span, time_unit)
-                plane_info.setExposureTime(exposure_time)
-                metadata_added+=1
+                exposuretime_span = channel.get("ExposureTime", {}).get("Value", None)
+                exposuretime_unit = find_time_unit(channel.get("ExposureTime", {}).get("Unit", None))
+                if exposuretime_span is not None and exposuretime_unit is not None:
+                    exposure_time = omero.model.TimeI(exposuretime_span, exposuretime_unit)
+                    plane_info.setExposureTime(exposure_time)
+                    metadata_added+=1
+                delta_T_span = channel.get("DeltaT", {}).get("Value", None)
+                delta_T_unit = find_time_unit(channel.get("DeltaT", {}).get("Unit", None))
+                if delta_T_span is not None and delta_T_unit is not None:
+                    delta_T = omero.model.TimeI(delta_T_span, delta_T_unit)
+                    plane_info.setDeltaT(delta_T)
+                    metadata_added+=1
                 # save each new PlaneInfo object and link it to the Pixels
                 plane_info = update_service.saveObjectandReturn(plane_info)
                 pixels.addPlaneInfo(plane_info)
@@ -1019,17 +997,18 @@ def set_new_metadata(conn, script_params, config):
         elif len(pixels) > 0:
             plane_infos = pixels[0].copyPlaneInfo()
             for i, plane_info in enumerate(plane_infos):
-                time_span = merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Value", None)
-                time_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Unit", None))
-                exposure_time = omero.model.TimeI(time_span, time_unit)
-                plane_info.setExposureTime(exposure_time)
-                metadata_added+=1
-                # remove deltaT per special request
-                plane_info.setDeltaT(None)
-                # or maybe
-                #plane_info.setDeltaT(omero.model.TimeI(rfloat(0), UnitsTime.MICROSECOND))
-                #update_service.saveObject(plane_info)
-            pixels[0].addAllPlaneInfoSet(plane_infos)
+                exposuretime_span = merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Value", None)
+                exposuretime_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Unit", None))
+                if exposuretime_span is not None and exposuretime_unit is not None:
+                    exposure_time = omero.model.TimeI(exposuretime_span, exposuretime_unit)
+                    plane_info.setExposureTime(exposure_time)
+                    metadata_added+=1
+                delta_T_span = merged_metadata.get("Channel", {})[i].get("DeltaT", {}).get("Value", None)
+                delta_T_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("DeltaT", {}).get("Unit", None))
+                if delta_T_span is not None and delta_T_unit is not None:
+                    delta_T = omero.model.TimeI(delta_T_span, delta_T_unit)
+                    plane_info.setDeltaT(delta_T)
+                    metadata_added+=1
             # save the Pixels object rather than the PlaneInfo objects
             update_service.saveObject(pixels[0])
         # for the unlikely but possible event that more than one Pixels objects are linked to the image
@@ -1200,7 +1179,7 @@ def match_objectives_to_config(objectives, config_objectives):
 
         cfg_imm = _norm_str(config_objective.get("Immersion"))
         if cfg_imm:
-            candidates = [o for o in candidates if _norm_str(_py(o.getImmersion())) == cfg_imm]
+            candidates = [o for o in candidates if _norm_str((o.getImmersion()._val)) == cfg_imm]
 
         if len(candidates) > 1:
             cfg_nommag = _norm_float(config_objective.get("NominalMagnification"))
@@ -1849,8 +1828,7 @@ def run_script():
             message += f"\nAdded {total_metadata_added} metadata attributes to {image_counter} images (only previously empty attributes)."
 
         client.setOutput("Message", rstring(message))
-        # if new_obj:
-        #     client.setOutput("New_Object", robject(new_obj))
+
 
     finally:
         client.closeSession()

@@ -205,6 +205,10 @@
 					"Voltage": "2.55",
 					"Zoom": "2.5",
 					"Detector": "0"
+					},
+				"DeltaT": {
+					"Value": "25.6",
+					"Unit": "s"
 					}
 				},
 				{
