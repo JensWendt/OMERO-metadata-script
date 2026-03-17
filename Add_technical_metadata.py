@@ -25,7 +25,7 @@ This script will add new technical metadata to images according to a custom conf
 
 # @author Jens Wendt
 # <a href="mailto:jens.wendt@uni-muenster.de">jens.wendt@uni-muenster.de</a>
-# @version 1
+# @version 0.2
 
 from curses import version
 import json
@@ -997,18 +997,32 @@ def set_new_metadata(conn, script_params, config):
         elif len(pixels) > 0:
             plane_infos = pixels[0].copyPlaneInfo()
             for i, plane_info in enumerate(plane_infos):
+                # set ExposureTime
                 exposuretime_span = merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Value", None)
-                exposuretime_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Unit", None))
-                if exposuretime_span is not None and exposuretime_unit is not None:
-                    exposure_time = omero.model.TimeI(exposuretime_span, exposuretime_unit)
-                    plane_info.setExposureTime(exposure_time)
+                if exposuretime_span == DELETE_MARKER:
+                    plane_info.setExposureTime(None)
                     metadata_added+=1
+                elif exposuretime_span is not None:
+                    # convert to rdouble if not None
+                    exposuretime_span = rdouble(float(exposuretime_span))
+                    exposuretime_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Unit", None))
+                    if exposuretime_span is not None and exposuretime_unit is not None:
+                        exposure_time = omero.model.TimeI(exposuretime_span, exposuretime_unit)
+                        plane_info.setExposureTime(exposure_time)
+                        metadata_added+=1
+                # set DeltaT
                 delta_T_span = merged_metadata.get("Channel", {})[i].get("DeltaT", {}).get("Value", None)
-                delta_T_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("DeltaT", {}).get("Unit", None))
-                if delta_T_span is not None and delta_T_unit is not None:
-                    delta_T = omero.model.TimeI(delta_T_span, delta_T_unit)
-                    plane_info.setDeltaT(delta_T)
+                if delta_T_span == DELETE_MARKER:
+                    plane_info.setDeltaT(None)
                     metadata_added+=1
+                elif delta_T_span is not None:
+                    # convert to rdouble if not None
+                    delta_T_span = rdouble(float(delta_T_span))
+                    delta_T_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("DeltaT", {}).get("Unit", None))
+                    if delta_T_span is not None and delta_T_unit is not None:
+                        delta_T = omero.model.TimeI(delta_T_span, delta_T_unit)
+                        plane_info.setDeltaT(delta_T)
+                        metadata_added+=1
             # save the Pixels object rather than the PlaneInfo objects
             update_service.saveObject(pixels[0])
         # for the unlikely but possible event that more than one Pixels objects are linked to the image
@@ -1801,7 +1815,7 @@ def run_script():
             "Overwrite_existing_technical_metadata", grouping="4", optional=False, default=False,
             description="Check if you want to overwrite existing technical metadata."),
 
-        version="1",
+        version="0.2",
         authors=["Jens Wendt"],
         institutions=["University of Münster"],
         contact="jens.wendt@uni-muenster.de",
