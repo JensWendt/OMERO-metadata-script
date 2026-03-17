@@ -208,7 +208,7 @@
 					}
 				},
 				{
-				"ContrastMethod": "REMOVE",
+				"ContrastMethod": "DELETE",
 				"ExposureTime": {
 					"Value": "80.0",
 					"Unit": "ms"

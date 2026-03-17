@@ -37,7 +37,7 @@ from omero.gateway import BlitzGateway
 import omero
 
 # special imports
-from omero.rtypes import rint, rlong, rstring, robject, rfloat, rdouble, wrap
+from omero.rtypes import rint, rlong, rstring, rfloat, rdouble, wrap
 from omero.model import InstrumentI, MicroscopeI, ObjectiveI, TransmittanceRangeI, ObjectiveSettingsI \
     , LengthI, DetectorI, DetectorSettingsI, FilterI, FilterSetI, LightPathI, TimeI
 from omero.model.enums import UnitsLength
@@ -139,6 +139,30 @@ IMAGE_ATTRS = {
 }
 
 MULTIPLE_LIST_NODES = {"Objective", "Detector", "Filter", "FilterSet", "Channel"}
+DELETE_MARKER = "DELETE"
+
+MICROSCOPE_ENUM_KEYS = {
+    "Type": "MicroscopeType",
+}
+
+DETECTOR_ENUM_KEYS = {
+    "Type": "DetectorType",
+}
+
+OBJECTIVE_ENUM_KEYS = {
+    "Immersion": "Immersion",
+    "Correction": "Correction",
+}
+
+FILTER_ENUM_KEYS = {
+    "Type": "FilterType",
+}
+
+LOGICAL_CHANNEL_ENUM_KEYS = {
+    "Illumination": "Illumination",
+    "ContrastMethod": "ContrastMethod",
+    "AcquisitionMode": "AcquisitionMode",
+}
 
 
 def set_new_metadata(conn, script_params, config):
@@ -198,14 +222,23 @@ def set_new_metadata(conn, script_params, config):
             existing_metadata = {}
             microscope = instrument.getMicroscope()
             if microscope:
-                existing_metadata = get_attribute_presence(microscope, MICROSCOPE_ATTRS)
+                existing_metadata = _get_attribute_presence(microscope, MICROSCOPE_ATTRS)
             if not microscope:
                 microscope = MicroscopeI()
                 print("  no microscope object linked to instrument, created new one")
-                existing_metadata = empty_attribute_presence(MICROSCOPE_ATTRS)
+                existing_metadata = _empty_attribute_presence(MICROSCOPE_ATTRS)
             
             for key, value in merged_metadata.get("Microscope", {}).items():
-                if not should_update(overwrite, existing_metadata, key):
+                if not _should_update(
+                    overwrite,
+                    existing_metadata,
+                    key,
+                    value=value,
+                    obj=microscope,
+                    attr_map=MICROSCOPE_ATTRS,
+                    types_service=types_service,
+                    enum_key_map=MICROSCOPE_ENUM_KEYS
+                ):
                     continue
                 if key == "Manufacturer":
                     microscope.setManufacturer(wrap(value))
@@ -279,7 +312,7 @@ def set_new_metadata(conn, script_params, config):
 
             # loop through all detectors
             for detector in detectors:
-                existing_metadata = get_attribute_presence(detector, DETECTOR_ATTRS)
+                existing_metadata = _get_attribute_presence(detector, DETECTOR_ATTRS)
                 # get matching config detector, with detector.getId()._val
                 config_detector_id = next((k for k, v in matched_detectors.items() if v == detector.getId()._val), None)
                 # find the detector node where the "Id" attribute is the same as the config_detector_id
@@ -287,7 +320,16 @@ def set_new_metadata(conn, script_params, config):
                     (d for d in merged_metadata.get("Detector", []) if d.get("Id") == config_detector_id), None)
                 # loop through detectors in the config
                 for key, value in config_detector.items():
-                    if not should_update(overwrite, existing_metadata, key):
+                    if not _should_update(
+                        overwrite,
+                        existing_metadata,
+                        key,
+                        value=value,
+                        obj=detector,
+                        attr_map=DETECTOR_ATTRS,
+                        types_service=types_service,
+                        enum_key_map=DETECTOR_ENUM_KEYS
+                    ):
                         continue
                     if key == "Manufacturer":
                         detector.setManufacturer(wrap(value))
@@ -377,7 +419,7 @@ def set_new_metadata(conn, script_params, config):
             
             # loop through all objectives
             for objective in objectives:
-                existing_metadata = get_attribute_presence(objective, OBJECTIVE_ATTRS)
+                existing_metadata = _get_attribute_presence(objective, OBJECTIVE_ATTRS)
                 # get matching config objective, with objective.getId()._val
                 config_objective_id = next((k for k, v in matched_objectives.items() if v == objective.getId()._val), None)
                 # find the objective node where the "Id" attribute is the same as the config_objective_id
@@ -389,7 +431,16 @@ def set_new_metadata(conn, script_params, config):
 
                 # loop through objectives in the config
                 for key, value in config_objective.items():
-                    if not should_update(overwrite, existing_metadata, key):
+                    if not _should_update(
+                        overwrite,
+                        existing_metadata,
+                        key,
+                        value=value,
+                        obj=objective,
+                        attr_map=OBJECTIVE_ATTRS,
+                        types_service=types_service,
+                        enum_key_map=OBJECTIVE_ENUM_KEYS
+                    ):
                         continue
                     if key == "Manufacturer" :
                         objective.setManufacturer(wrap(value))
@@ -496,7 +547,7 @@ def set_new_metadata(conn, script_params, config):
             # loop through all filters
             # ASSUMPTION: Number of existing filters matches number of filters in the config
             for filter in filters:
-                existing_metadata = get_attribute_presence(filter, FILTER_ATTRS)
+                existing_metadata = _get_attribute_presence(filter, FILTER_ATTRS)
                 # get matching config filter, with filter.getId()._val
                 config_filter_id = next((k for k, v in matched_filters.items() if v == filter.getId()._val), None)
                 # find the filter node where the "Id" attribute is the same as the config_filter_id
@@ -504,7 +555,16 @@ def set_new_metadata(conn, script_params, config):
                     (f for f in merged_metadata.get("Filter", []) if f.get("Id") == config_filter_id), None)
                 # loop through filters in the config
                 for key, value in config_filter.items():
-                    if not should_update(overwrite, existing_metadata, key):
+                    if not _should_update(
+                        overwrite,
+                        existing_metadata,
+                        key,
+                        value=value,
+                        obj=filter,
+                        attr_map=FILTER_ATTRS,
+                        types_service=types_service,
+                        enum_key_map=FILTER_ENUM_KEYS
+                    ):
                         continue
                     if key == "Manufacturer":
                         filter.setManufacturer(wrap(value))
@@ -592,7 +652,7 @@ def set_new_metadata(conn, script_params, config):
 
             # loop through all filterSets
             for filter_set in filter_sets:
-                existing_metadata = get_attribute_presence(filter_set, FILTER_SET_ATTRS)
+                existing_metadata = _get_attribute_presence(filter_set, FILTER_SET_ATTRS)
                 # get matching config filterSet, with filter_set.getId()._val
                 config_filter_set_id = next((k for k, v in matched_filter_sets.items() if v == filter_set.getId()._val), None)
                 # find the filterSet node where the "Id" attribute is the same as the config_filter_set_id
@@ -603,7 +663,16 @@ def set_new_metadata(conn, script_params, config):
 
                 # loop through filterSets in the config
                 for key, value in config_filter_set.items():
-                    if not should_update(overwrite, existing_metadata, key):
+                    if not _should_update(
+                        overwrite,
+                        existing_metadata,
+                        key,
+                        value=value,
+                        obj=filter_set,
+                        attr_map=FILTER_SET_ATTRS,
+                        types_service=types_service,
+                        enum_key_map=None
+                    ):
                         continue
                     if key == "Manufacturer":
                         filter_set.setManufacturer(wrap(value))
@@ -673,9 +742,18 @@ def set_new_metadata(conn, script_params, config):
         #########
         # check if we need to touch the Image attributes at all
         if "Image" in merged_metadata:
-            existing_metadata = get_attribute_presence(image, IMAGE_ATTRS)
+            existing_metadata = _get_attribute_presence(image, IMAGE_ATTRS)
             for key, value in merged_metadata.get("Image", {}).items():
-                if not should_update(overwrite, existing_metadata, key):
+                if not _should_update(
+                    overwrite,
+                    existing_metadata,
+                    key,
+                    value=value,
+                    obj=image,
+                    attr_map=IMAGE_ATTRS,
+                    types_service=types_service,
+                    enum_key_map=None
+                ):
                     continue
                 if key == "Name":
                     image.setName(wrap(value))
@@ -740,11 +818,20 @@ def set_new_metadata(conn, script_params, config):
         for i, channel in enumerate(channels):
             logical_channel = channel._obj.getLogicalChannel()
             existing_metadata = {}
-            existing_metadata = get_attribute_presence(logical_channel, LOGICAL_CHANNEL_ATTRS)
+            existing_metadata = _get_attribute_presence(logical_channel, LOGICAL_CHANNEL_ATTRS)
             # we assume that there has to be a logical channel for each channel
             ch = merged_metadata["Channel"][i]
             for key, value in ch.items():
-                if not should_update(overwrite, existing_metadata, key):
+                if not _should_update(
+                    overwrite,
+                    existing_metadata,
+                    key,
+                    value=value,
+                    obj=logical_channel,
+                    attr_map=LOGICAL_CHANNEL_ATTRS,
+                    types_service=types_service,
+                    enum_key_map=LOGICAL_CHANNEL_ENUM_KEYS
+                ):
                     continue
                 if key == "Name":
                     logical_channel.setName(wrap(value))
@@ -958,240 +1045,273 @@ def set_new_metadata(conn, script_params, config):
     message = "DONE"
     return message, image_counter, total_metadata_added
 
-def _rvalue_to_python(value):
-    """Convert OMERO wrappers/enums/rtypes to plain Python values where possible."""
-    if value is None:
-        return None
-    if hasattr(value, "getValue") and callable(value.getValue):
-        try:
-            return value.getValue()
-        except Exception:
-            pass
-    if hasattr(value, "_val"):
-        return value._val
-    return value
-
-
-def _object_field_value(obj, field_name):
-    """Read a field from an OMERO model object via getter naming convention."""
-    getter_name = f"get{field_name}"
-    getter = getattr(obj, getter_name, None)
-    if not callable(getter):
-        return None
-    try:
-        return _rvalue_to_python(getter())
-    except Exception:
-        return None
-
-
-def _normalize_value_for_compare(value):
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip()
-    try:
-        return float(text)
-    except Exception:
-        return text.lower()
-
-
-def _values_equal(left, right, tolerance=1e-3):
-    lval = _normalize_value_for_compare(left)
-    rval = _normalize_value_for_compare(right)
-    if lval is None or rval is None:
-        return False
-    if isinstance(lval, float) and isinstance(rval, float):
-        return abs(lval - rval) <= tolerance
-    return lval == rval
-
-
-def _build_stage_for_keys(stage_label, config_keys):
-    """Create a stage matcher that requires all present config keys to match."""
-    def _matcher(config_item, obj):
-        usable_keys = [key for key in config_keys if config_item.get(key) not in (None, "")]
-        if not usable_keys:
-            return False
-        for key in usable_keys:
-            if not _values_equal(_object_field_value(obj, key), config_item.get(key)):
-                return False
-        return True
-    return stage_label, _matcher
-
-
-def _match_config_to_objects(config_items, objects, object_label, stages, unmatched_warning,
-                             no_input_return=None, ambiguous_warning_template=None):
-    """
-    Generic one-to-one matcher from config entries to OMERO objects.
-
-    Returns dict {config_id: omero_object_id} when inputs exist.
-    Returns `no_input_return` when either list is empty to preserve caller behavior.
-    """
-    if not objects or not config_items:
-        return [] if no_input_return is None else no_input_return
-
-    matched = {}
-    unmatched_objects = list(objects)
-
-    for idx, config_item in enumerate(config_items):
-        config_id = str(config_item.get("Id", idx))
-        if config_id in matched:
-            continue
-
-        for stage_label, stage_matcher in stages:
-            candidates = [obj for obj in unmatched_objects if stage_matcher(config_item, obj)]
-            if len(candidates) == 1:
-                obj = candidates[0]
-                matched[config_id] = obj.getId()._val
-                unmatched_objects.remove(obj)
-                print(f"Matched config {object_label} {config_id} to existing {object_label} {obj.getId()._val} by {stage_label}.")
-                break
-            if len(candidates) > 1:
-                if ambiguous_warning_template:
-                    print(ambiguous_warning_template.format(config_id=config_id, count=len(candidates), stage=stage_label))
-                break
-
-    if len(matched) < len(config_items):
-        print(unmatched_warning)
-
-    return matched
-
-
 def match_filters_to_config(conn, filters, config_filters):
     """
-    Match existing Filter objects to config Filter entries.
-    Priority: cutIn/cutOut (if present), else SerialNumber, else Model.
+    This is a helper function to match existing Filter objects to the config entries for Filters.
+    It matches them by their Attributes, trying for cutIn/cutOut values first
+    if they are given in the config, otherwise by serialNumber or model.
     """
     query_service = conn.getQueryService()
 
     def _get_cut_values(filter_obj):
+        """
+        Helper function to get cutIn and cutOut values for a given Filter object,
+        by using a Query.
+        Returns None if no TransmittanceRange is linked.
+        """
         tr = filter_obj.getTransmittanceRange()
         if tr is None:
-            print(f"Filter '{filter_obj.getId()._val}' has no TransmittanceRange linked, cannot use cutIn/cutOut values for matching.")
+            print(f"Filter '{filter_obj.getId()._val}' has no TransmittanceRange linked,"
+                  " cannot use cutIn/cutOut values for matching.")
             return None, None
         tr_id = tr.getId()._val
         query = f"SELECT tr FROM TransmittanceRange tr WHERE tr.id = {tr_id}"
         loaded_tr = query_service.findByQuery(query)
         return loaded_tr.getCutIn().getValue(), loaded_tr.getCutOut().getValue()
 
-    cut_cache = {}
+    if not filters or not config_filters:
+        return []
+    matched_filters = {}
 
-    def _cut_stage(config_item, filter_obj):
-        tr_cfg = config_item.get("TransmittanceRange", {})
-        cfg_cut_in = tr_cfg.get("CutIn")
-        cfg_cut_out = tr_cfg.get("CutOut")
-        if cfg_cut_in in (None, "") or cfg_cut_out in (None, ""):
-            return False
+    for config_filter in config_filters:
+        config_cut_in = config_filter.get("TransmittanceRange", {}).get("CutIn", None)
+        config_cut_out = config_filter.get("TransmittanceRange", {}).get("CutOut", None)
+        for filter_obj in filters:
+            cut_in, cut_out = _get_cut_values(filter_obj)
+            if cut_in is not None and cut_out is not None and config_cut_in is not None and config_cut_out is not None:
+                if abs(cut_in - float(config_cut_in)) < 1e-3 and abs(cut_out - float(config_cut_out)) < 1e-3:
+                    matched_filters[config_filter["Id"]] = filter_obj.getId()._val
+                    print(f"Matched config filter {config_filter['Id']} to existing filter {filter_obj.getId()._val} by cutIn/cutOut values.")
+                    break
+            else:
+                # fallback matching by serialNumber or model
+                if filter_obj.getSerialNumber() and config_filter.get("SerialNumber") and filter_obj.getSerialNumber().getValue() == config_filter.get("SerialNumber"):
+                    matched_filters[config_filter["Id"]] = filter_obj.getId()._val
+                    print(f"Matched config filter {config_filter['Id']} to existing filter {filter_obj.getId()._val} by serialNumber.")
+                    break
+                elif filter_obj.getModel() and config_filter.get("Model") and filter_obj.getModel().getValue() == config_filter.get("Model"):
+                    matched_filters[config_filter["Id"]] = filter_obj.getId()._val
+                    print(f"Matched config filter {config_filter['Id']} to existing filter {filter_obj.getId()._val} by model.")
+                    break
 
-        fid = filter_obj.getId()._val
-        if fid not in cut_cache:
-            cut_cache[fid] = _get_cut_values(filter_obj)
-        cut_in, cut_out = cut_cache[fid]
-        if cut_in is None or cut_out is None:
-            return False
-        return _values_equal(cut_in, cfg_cut_in) and _values_equal(cut_out, cfg_cut_out)
+    if len(matched_filters) < len(config_filters):
+        print("Warning: Not all filters in the config could be matched to existing filters of the image. "
+              "Unmatched config filters will be linked as new filters to the FilterSet.")
 
-    stages = [
-        ("cutIn/cutOut values", _cut_stage),
-        _build_stage_for_keys("serialNumber", ["SerialNumber"]),
-        _build_stage_for_keys("model", ["Model"]),
-    ]
-
-    return _match_config_to_objects(
-        config_items=config_filters,
-        objects=filters,
-        object_label="filter",
-        stages=stages,
-        unmatched_warning=(
-            "Warning: Not all filters in the config could be matched to existing filters of the image. "
-            "Unmatched config filters will be linked as new filters to the FilterSet."
-        ),
-        no_input_return=[]
-    )
+    # end result, dict {"0": omero_filter0_id, "1": omero_filter1_id, ...}
+    return matched_filters
 
 
 def match_detectors_to_config(detectors, config_detectors):
     """
-    Match existing Detector objects to config Detector entries.
-    Priority: SerialNumber, then Model.
+    This is a helper function to match existing Detector objects to the config entries for Detectors.
+    It matches them by their Attributes, trying for serialNumber or model first if they are given in the config.
     """
-    stages = [
-        _build_stage_for_keys("serialNumber", ["SerialNumber"]),
-        _build_stage_for_keys("model", ["Model"]),
-    ]
-    return _match_config_to_objects(
-        config_items=config_detectors,
-        objects=detectors,
-        object_label="detector",
-        stages=stages,
-        unmatched_warning=(
-            "Warning: Not all detectors in the config could be matched to existing detectors of the image. "
-            "Unmatched config detectors will be created anew."
-        ),
-        no_input_return=[]
-    )
+    matched_detectors = {}
+    if not detectors or not config_detectors:
+        return []
+
+    for config_detector in config_detectors:
+        for detector in detectors:
+            if detector.getSerialNumber() and config_detector.get("SerialNumber") and detector.getSerialNumber().getValue() == config_detector.get("SerialNumber"):
+                matched_detectors[config_detector["Id"]] = detector.getId()._val
+                print(f"Matched config detector {config_detector['Id']} to existing detector {detector.getId()._val} by serialNumber.")
+                break
+            elif detector.getModel() and config_detector.get("Model") and detector.getModel().getValue() == config_detector.get("Model"):
+                matched_detectors[config_detector["Id"]] = detector.getId()._val
+                print(f"Matched config detector {config_detector['Id']} to existing detector {detector.getId()._val} by model.")
+                break
+
+    if len(matched_detectors) < len(config_detectors):
+        print("Warning: Not all detectors in the config could be matched to existing detectors of the image. "
+              "Unmatched config detectors will be created anew.")
+
+    # end result, dict {"0": omero_detector0_id, "1": omero_detector1_id, ...}
+    return matched_detectors
 
 
 def match_objectives_to_config(objectives, config_objectives):
     """
     Match existing Objective objects to config Objective entries.
-    Priority: SerialNumber, then Model, then Immersion+NominalMagnification+LensNA.
+
+    Matching priority:
+      1) SerialNumber
+      2) Model
+      3) Immersion -> NominalMagnification -> LensNA refinement
     """
-    stages = [
-        _build_stage_for_keys("serialNumber", ["SerialNumber"]),
-        _build_stage_for_keys("model", ["Model"]),
-        _build_stage_for_keys("immersion/nominalMagnification/lensNA", ["Immersion", "NominalMagnification", "LensNA"]),
-    ]
-    return _match_config_to_objects(
-        config_items=config_objectives,
-        objects=objectives,
-        object_label="objective",
-        stages=stages,
-        unmatched_warning=(
-            "Warning: Not all objectives in the config could be matched to existing objectives of the image. "
-            "Unmatched config objectives will be created anew in OMERO."
-        ),
-        no_input_return={},
-        ambiguous_warning_template=(
-            "Could not uniquely match config objective '{config_id}' to existing objectives based on {stage}. "
-            "{count} candidates remain unmatched."
-        )
-    )
+    if not objectives or not config_objectives:
+        return {}
+
+    def _norm_str(x):
+        if x is None:
+            return None
+        return str(x).strip().lower()
+
+    def _norm_float(x):
+        if x is None:
+            return None
+        try:
+            return float(x)
+        except Exception:
+            return None
+
+    matched_objectives = {}
+    unmatched_objectives = list(objectives)
+
+    # 1) Match by serial number
+    for idx, config_objective in enumerate(config_objectives):
+        config_id = str(config_objective.get("Id", idx))
+        if config_id in matched_objectives:
+            continue
+        cfg_serial = _norm_str(config_objective.get("SerialNumber"))
+        if not cfg_serial:
+            continue
+        for objective in list(unmatched_objectives):
+            obj_serial = _norm_str(objective.getSerialNumber()._val)
+            if obj_serial and obj_serial == cfg_serial:
+                matched_objectives[config_id] = objective.getId()._val
+                unmatched_objectives.remove(objective)
+                print(f"Matched config objective '{config_id}' to existing objective '{objective.getId()._val}' by serialNumber.")
+                break
+
+    # 2) Match by model
+    for idx, config_objective in enumerate(config_objectives):
+        config_id = str(config_objective.get("Id", idx))
+        if config_id in matched_objectives:
+            continue
+        cfg_model = _norm_str(config_objective.get("Model"))
+        if not cfg_model:
+            continue
+        for objective in list(unmatched_objectives):
+            obj_model = _norm_str(objective.getModel()._val)
+            if obj_model and obj_model == cfg_model:
+                matched_objectives[config_id] = objective.getId()._val
+                unmatched_objectives.remove(objective)
+                print(f"Matched config objective '{config_id}' to existing objective '{objective.getId()._val}' by model.")
+                break
+
+    # 3) Recursive refinement: immersion -> nominalMagnification -> lensNA
+    for idx, config_objective in enumerate(config_objectives):
+        config_id = str(config_objective.get("Id", idx))
+        if config_id in matched_objectives:
+            continue
+
+        candidates = list(unmatched_objectives)
+
+        cfg_imm = _norm_str(config_objective.get("Immersion"))
+        if cfg_imm:
+            candidates = [o for o in candidates if _norm_str(_py(o.getImmersion())) == cfg_imm]
+
+        if len(candidates) > 1:
+            cfg_nommag = _norm_float(config_objective.get("NominalMagnification"))
+            if cfg_nommag is not None:
+                narrowed = [
+                    o for o in candidates
+                    if _norm_float(o.getNominalMagnification()._val) == cfg_nommag
+                ]
+                if narrowed:
+                    candidates = narrowed
+
+        if len(candidates) > 1:
+            cfg_lens_na = _norm_float(config_objective.get("LensNA"))
+            if cfg_lens_na is not None:
+                narrowed = [
+                    o for o in candidates
+                    if _norm_float(o.getLensNA()._val) == cfg_lens_na
+                ]
+                if narrowed:
+                    candidates = narrowed
+
+        if len(candidates) == 1:
+            matched = candidates[0]
+            matched_objectives[config_id] = matched.getId()._val
+            unmatched_objectives.remove(matched)
+            print(f"Matched config objective '{config_id}' to existing objective '{matched.getId()._val}'"
+                  " by immersion/nominalMagnification/lensNA.")
+        if len(candidates) > 1:
+            print(f"Could not uniquely match config objective '{config_id}' to existing objectives based"
+                  f" on immersion/nominalMagnification/lensNA. {len(candidates)} candidates remain unmatched.")
+
+    if len(matched_objectives) < len(config_objectives):
+        print("Warning: Not all objectives in the config could be matched to existing objectives of the image. "
+              "Unmatched config objectives will be created anew in OMERO.")
+
+    # end result, dict {"0": omero_objective0_id, "1": omero_objective1_id, ...}
+    return matched_objectives
 
 
 def match_filtersets_to_config(filter_sets, config_filter_sets):
     """
     Match existing FilterSet objects to config FilterSet entries.
-    Priority: SerialNumber, then Model.
+    Matching priority:
+      1) SerialNumber
+      2) Model
     """
-    stages = [
-        _build_stage_for_keys("serialNumber", ["SerialNumber"]),
-        _build_stage_for_keys("model", ["Model"]),
-    ]
-    return _match_config_to_objects(
-        config_items=config_filter_sets,
-        objects=filter_sets,
-        object_label="filterSet",
-        stages=stages,
-        unmatched_warning=(
-            "Warning: Not all filterSets in the config could be matched to existing filterSets of the image. "
-            "Unmatched config filterSets will be created anew."
-        ),
-        no_input_return={}
-    )
+    matched_filter_sets = {}
+    if not filter_sets or not config_filter_sets:
+        return {}
 
-def get_attribute_presence(obj, attr_map):
+    for config_filter_set in config_filter_sets:
+        config_id = str(config_filter_set.get("Id"))
+        for filter_set in filter_sets:
+            if (filter_set.getSerialNumber() and config_filter_set.get("SerialNumber") and
+                    filter_set.getSerialNumber().getValue() == config_filter_set.get("SerialNumber")):
+                matched_filter_sets[config_id] = filter_set.getId()._val
+                print(f"Matched config filterSet {config_id} to existing filterSet {filter_set.getId()._val} by serialNumber.")
+                break
+            if (filter_set.getModel() and config_filter_set.get("Model") and
+                    filter_set.getModel().getValue() == config_filter_set.get("Model")):
+                matched_filter_sets[config_id] = filter_set.getId()._val
+                print(f"Matched config filterSet {config_id} to existing filterSet {filter_set.getId()._val} by model.")
+                break
+
+    if len(matched_filter_sets) < len(config_filter_sets):
+        print("Warning: Not all filterSets in the config could be matched to existing filterSets of the image. "
+              "Unmatched config filterSets will be created anew.")
+
+    # end result, dict {"0": omero_filterset0_id, "1": omero_filterset1_id, ...}
+    return matched_filter_sets
+
+def _get_attribute_presence(obj, attr_map):
     """Return True/False for each config key depending on attribute presence."""
     return {key: (getattr(obj, attr, None) is not None) for key, attr in attr_map.items()}
 
 
-def empty_attribute_presence(attr_map):
+def _empty_attribute_presence(attr_map):
     """Return False for all known attributes, used for newly created objects."""
     return {key: False for key in attr_map}
 
 
-def should_update(overwrite, presence_map, key):
-    """Write when overwrite is enabled or when the target attribute is currently empty."""
+def _is_delete_marker(value):
+    return isinstance(value, str) and value.strip().upper() == DELETE_MARKER
+
+
+def _apply_delete_value(obj, key, attr_map, types_service=None, enum_key_map=None):
+    if obj is None or attr_map is None:
+        return
+    attr_name = attr_map.get(key)
+    if not attr_name:
+        return
+
+    if enum_key_map and key in enum_key_map and types_service is not None:
+        enum_class = enum_key_map.get(key)
+        try:
+            unknown_enum = types_service.getEnumeration(enum_class, "Unknown")
+            setattr(obj, attr_name, unknown_enum)
+        except Exception as exc:
+            print(f"Warning: Could not set enum '{key}' to 'Unknown': {exc}")
+        return
+
+    setattr(obj, attr_name, None)
+
+
+def _should_update(overwrite, presence_map, key, value=None, obj=None,
+                   attr_map=None, types_service=None, enum_key_map=None):
+    """Write when overwrite is enabled or when target is empty; DELETE applies inline deletion logic."""
+    if _is_delete_marker(value):
+        if presence_map.get(key, False):
+            _apply_delete_value(obj, key, attr_map, types_service, enum_key_map)
+        return False
     return overwrite or (not presence_map.get(key, False))
 
 def get_image_ids(conn, script_params):
@@ -1745,12 +1865,13 @@ if __name__ == "__main__":
 # - refactor match_dynamic_metadata to just print keys it didnt find, omit the missing_keys return
 # - check logic for unnecessary savings of objects
 # - come up with a logic to not dynamically/statically SET values but REMOVE them (DeltaT for example)
-# - Multiples like Filters are not being created in the same order on Import of the same Image
-# - possibly refactor the multiple `match_X_to_config` functions into one generic function with 
-#       matching logic based on config keys (e.g. cutIn/cutOut for filters, serialNumber/model for 
-#       everything else) and a priority order of keys to match on, to avoid code duplication 
-#       and ensure consistent matching across different object types
 # - REMOVE attributes:
-#       - for floats --> set None
-#       - for string --> set ""
+#       - setattr(obj, attr, None)
+#       - for enum types: set to "Unknown" (true "Deletion" not possible, gets displayed as "Unknown" in the GUI))
 #       - how to delete objects properly --> deleteObject() won't work --> setX(None)
+
+# Fun Facts:
+# - Multiples like Filters are not being created in the same order on Import of the same Image
+# - you have to hydrate child objects (e.g. TransmittanceRange of Filter) to access their attributes (e.g. cutIn/cutOut)
+#       only direct child objects of Instrument are loaded (Filter, Objective, Detector), 
+#       but not the next level (TransmittanceRange, Immersion, NominalMagnification, LensNA) --> need to query them separately by Id
