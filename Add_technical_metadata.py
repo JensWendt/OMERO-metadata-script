@@ -39,9 +39,8 @@ import omero
 # special imports
 from omero.rtypes import rint, rlong, rstring, rfloat, rdouble, wrap
 from omero.model import InstrumentI, MicroscopeI, ObjectiveI, TransmittanceRangeI, ObjectiveSettingsI \
-    , LengthI, DetectorI, DetectorSettingsI, FilterI, FilterSetI, LightPathI, TimeI
-from omero.model.enums import UnitsLength
-from omero.model.enums import UnitsTime
+    , LengthI, DetectorI, DetectorSettingsI, FilterI, FilterSetI, LightPathI, TimeI, ElectricPotentialI
+from omero.model.enums import UnitsLength, UnitsTime, UnitsElectricPotential
 
 
 # get the config file and parse it as json
@@ -152,74 +151,6 @@ FILTER_ENUM_KEYS = {"Type": "FilterType",}
 LOGICAL_CHANNEL_ENUM_KEYS = {"Illumination": "Illumination",
     "ContrastMethod": "ContrastMethod",
     "AcquisitionMode": "AcquisitionMode",}
-
-
-def _as_multiple_config_list(node_value):
-    """Normalize a potentially single config node to a list for multiple-capable objects."""
-    if node_value is None:
-        return []
-    items = node_value if isinstance(node_value, list) else [node_value]
-    normalized = []
-    for i, item in enumerate(items):
-        if not isinstance(item, dict):
-            continue
-        entry = dict(item)
-        if "Id" not in entry:
-            entry["Id"] = str(i)
-        normalized.append(entry)
-    return normalized
-
-
-def _get_multiple_config_nodes(merged_metadata, node_name):
-    """Return normalized list form for a multiple-capable config node and store it back."""
-    normalized = _as_multiple_config_list(merged_metadata.get(node_name, []))
-    if node_name in merged_metadata:
-        merged_metadata[node_name] = normalized
-    return normalized
-
-
-def _copy_instrument_children_safe(instrument, child_name, query_service=None):
-    """
-    Safely copy instrument child collections even when the underlying Ice sequence
-    is not loaded on a freshly saved raw InstrumentI.
-    """
-    copier_by_child = {
-        "Detector": instrument.copyDetector,
-        "Objective": instrument.copyObjective,
-        "Filter": instrument.copyFilter,
-        "FilterSet": instrument.copyFilterSet,
-    }
-    query_by_child = {
-        "Detector": "SELECT d FROM Detector d WHERE d.instrument.id = :id",
-        "Objective": "SELECT o FROM Objective o WHERE o.instrument.id = :id",
-        "Filter": "SELECT f FROM Filter f WHERE f.instrument.id = :id",
-        "FilterSet": "SELECT fs FROM FilterSet fs WHERE fs.instrument.id = :id",
-    }
-
-    copier = copier_by_child.get(child_name)
-    if copier is None:
-        return []
-
-    try:
-        copied = copier()
-        return copied if copied else []
-    except Exception as exc:
-        # Newly created/just-saved InstrumentI can have unloaded child sequences.
-        if "UnloadedEntityException" not in str(exc):
-            raise
-        print(f"  Warning: Instrument {child_name} collection is unloaded. Refreshing via query.")
-
-    if query_service is None or instrument is None or instrument.getId() is None:
-        return []
-
-    params = omero.sys.ParametersI()
-    params.addId(instrument.getId()._val)
-    query = query_by_child.get(child_name)
-    if query is None:
-        return []
-
-    refreshed = query_service.findAllByQuery(query, params)
-    return refreshed if refreshed else []
 
 #################
 # Main function #
@@ -425,7 +356,10 @@ def set_new_metadata(conn, script_params, config):
                         detector.setSerialNumber(wrap(value))
                         metadata_added+=1
                     elif key == "Voltage":
-                        detector.setVoltage(rdouble(float(value)))
+                        voltage = ElectricPotentialI()
+                        voltage.setValue(float(value))
+                        voltage.setUnit(UnitsElectricPotential.VOLT)
+                        detector.setVoltage(voltage)
                         metadata_added+=1
                     elif key == "Gain":
                         detector.setGain(rdouble(float(value)))
@@ -443,10 +377,9 @@ def set_new_metadata(conn, script_params, config):
                 # save the (possible) changes
                 #update_service.saveObject(detector)
 
-        # link it all back to the instrument
-        instrument.addAllDetectorSet(detectors)
-        # save the modified instrument
-        instrument = update_service.saveAndReturnObject(instrument)
+        # Persist detector links by saving children directly (safe for unloaded collections).
+        if "Detector" in merged_metadata:
+            _link_instrument_children_safe(instrument, detectors, "Detector", update_service)
 
         ##############
         # Objectives #
@@ -469,6 +402,7 @@ def set_new_metadata(conn, script_params, config):
                     for _ in range(len(objective_configs) - len(objectives)):
                         new_objective = ObjectiveI()
                         new_objective.setInstrument(instrument)
+                        new_objective.setCorrection(types_service.getEnumeration("Correction", "Unknown"))
                         new_objective = update_service.saveAndReturnObject(new_objective)
                         # find the first unmatched config objective and link it to the new objective
                         for i, config_objective in enumerate(objective_configs):
@@ -488,6 +422,7 @@ def set_new_metadata(conn, script_params, config):
                 for i, config_objective in enumerate(objective_configs):
                     new_objective = ObjectiveI()
                     new_objective.setInstrument(instrument)
+                    new_objective.setCorrection(types_service.getEnumeration("Correction", "Unknown"))
                     new_objective = update_service.saveAndReturnObject(new_objective)
                     config_id = str(config_objective.get("Id", i))
                     matched_objectives[config_id] = new_objective.getId()._val
@@ -565,10 +500,8 @@ def set_new_metadata(conn, script_params, config):
                 # do i need to save here?
                 #update_service.saveObject(objective)
             
-            # link the modified objectives back to the instrument
-            instrument.addAllObjectiveSet(objectives)
-            # save the modified instrument
-            instrument = update_service.saveAndReturnObject(instrument)
+            # Persist objective links by saving children directly.
+            _link_instrument_children_safe(instrument, objectives, "Objective", update_service)
 
             # select the objective for the image
             # objective_setting = ObjectiveSettingsI()
@@ -686,10 +619,8 @@ def set_new_metadata(conn, script_params, config):
                             t_range.setTransmittance(transmittance)
                         filter.setTransmittanceRange(t_range)
             
-            # link the modified filters back to the instrument
-            instrument.addAllFilterSet(filters)
-            # and save the changes
-            instrument = update_service.saveAndReturnObject(instrument)
+            # Persist filter links by saving children directly.
+            _link_instrument_children_safe(instrument, filters, "Filter", update_service)
 
         #############
         # FilterSet #
@@ -807,10 +738,8 @@ def set_new_metadata(conn, script_params, config):
                     elif key == "Dichroic":
                         # missing logic to match Dichroics
                         pass
-            # link the modified filterSets back to the instrument
-            instrument.addAllFilterSetSet(filter_sets)
-            # and save the changes
-            instrument = update_service.saveAndReturnObject(instrument)
+            # Persist filterSet links by saving children directly.
+            _link_instrument_children_safe(instrument, filter_sets, "FilterSet", update_service)
 
         ############
         # Dichroic #
@@ -1130,6 +1059,109 @@ def set_new_metadata(conn, script_params, config):
     # compose return message
     message = "DONE.\n"
     return message, image_counter, total_metadata_added
+
+
+def _as_multiple_config_list(node_value):
+    """Normalize a potentially single config node to a list for multiple-capable objects."""
+    if node_value is None:
+        return []
+    items = node_value if isinstance(node_value, list) else [node_value]
+    normalized = []
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        entry = dict(item)
+        if "Id" not in entry:
+            entry["Id"] = str(i)
+        normalized.append(entry)
+    return normalized
+
+
+def _get_multiple_config_nodes(merged_metadata, node_name):
+    """Return normalized list form for a multiple-capable config node and store it back."""
+    normalized = _as_multiple_config_list(merged_metadata.get(node_name, []))
+    if node_name in merged_metadata:
+        merged_metadata[node_name] = normalized
+    return normalized
+
+
+def _copy_instrument_children_safe(instrument, child_name, query_service=None):
+    """
+    Safely copy instrument child collections even when the underlying Ice sequence
+    is not loaded on a freshly saved raw InstrumentI.
+    """
+    copier_by_child = {
+        "Detector": instrument.copyDetector,
+        "Objective": instrument.copyObjective,
+        "Filter": instrument.copyFilter,
+        "FilterSet": instrument.copyFilterSet,
+    }
+    query_by_child = {
+        "Detector": "SELECT d FROM Detector d WHERE d.instrument.id = :id",
+        "Objective": "SELECT o FROM Objective o WHERE o.instrument.id = :id",
+        "Filter": "SELECT f FROM Filter f WHERE f.instrument.id = :id",
+        "FilterSet": "SELECT fs FROM FilterSet fs WHERE fs.instrument.id = :id",
+    }
+
+    copier = copier_by_child.get(child_name)
+    if copier is None:
+        return []
+
+    try:
+        copied = copier()
+        return copied if copied else []
+    except Exception as exc:
+        # Newly created/just-saved InstrumentI can have unloaded child sequences.
+        # Depending on OMERO/Ice version, the exception text may not include the
+        # class name, so we check both exception type and message patterns.
+        exc_text = f"{type(exc).__name__}: {exc}".lower()
+        is_unloaded_collection = (
+            "unloadedentityexception" in exc_text
+            or "collection is currently null" in exc_text
+            or "nullcollectionexception" in exc_text
+            or "collection was unloaded" in exc_text
+        )
+        if not is_unloaded_collection:
+            raise
+        print(f"  Warning: Instrument {child_name} collection is unloaded. Refreshing via query.")
+
+    if query_service is None or instrument is None or instrument.getId() is None:
+        return []
+
+    params = omero.sys.ParametersI()
+    params.addId(instrument.getId()._val)
+    query = query_by_child.get(child_name)
+    if query is None:
+        return []
+
+    refreshed = query_service.findAllByQuery(query, params)
+    return refreshed if refreshed else []
+
+
+def _link_instrument_children_safe(instrument, children, child_name, update_service):
+    """
+    Link children to an instrument without calling Instrument.addAll* methods,
+    which can fail when child collections are unloaded on raw InstrumentI.
+    """
+    if instrument is None or not children:
+        return
+
+    setter_by_child = {
+        "Detector": "setInstrument",
+        "Objective": "setInstrument",
+        "Filter": "setInstrument",
+        "FilterSet": "setInstrument",
+    }
+    setter_name = setter_by_child.get(child_name)
+    if setter_name is None:
+        return
+
+    for child in children:
+        setter = getattr(child, setter_name, None)
+        if callable(setter):
+            setter(instrument)
+        update_service.saveObject(child)
+
 
 def match_filters_to_config(conn, filters, config_filters):
     """
