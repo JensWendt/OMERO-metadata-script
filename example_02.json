@@ -1,0 +1,261 @@
+{
+	"Zeiss Axio Scan.Z1":{
+		"Static":{
+			"Microscope":{
+				"Manufacturer":"Zeiss"
+			},
+			"Objective":{
+				"Manufacturer":"Zeiss"
+			},
+			"Detector":{
+				"Type":"CMOS"
+			},
+			"Channel":{
+				"DeltaT":{
+					"Value":"0",
+					"Unit":"s"
+				}
+			}
+		},
+		"Dynamic":{
+			"Microscope":{
+				"Model":"Information|Instrument|Microscope|Name",
+				"SerialNumber":"HardwareSetting|Configuration|Device|SerialNumber #1"
+			},
+			"Objective":{
+				"Multiple":false,
+				"Model":"Information|Instrument|Objective|Name",
+				"NominalMagnification":"Information|Instrument|Objective|NominalMagnification",
+				"LensNA":"Information|Instrument|Objective|LensNA",
+				"Immersion":"Information|Instrument|Objective|Immersion",
+				"WorkingDistance":"Information|Instrument|Objective|WorkingDistance" 
+			},
+			"Detector":{
+				"Multiple":false,
+				"Binning":"Information|Image|Channel|Binning #1",
+				"Model":"Information|Instrument|Detector|Name"
+			},
+			"Channel":{
+				"Multiple":true,
+				"ContrastMethod":"Information|Image|Channel|ContrastMethod #",
+				"ExposureTime":{
+					"Value":"Information|Image|Channel|ExposureTime #",
+					"Formula":"/1000000",
+					"Unit":"ms"
+				}
+			}
+		}
+	},
+	"Maximum Sample":{
+		"Static":{
+			"Image":{
+				"Name":"MyImage",
+				"Description":"This is a description of my image.",
+				"Objective":"0"
+			},
+			"Microscope":{
+				"Manufacturer":"Light Inc.",
+				"Model":"the best microscope in existence",
+				"LotNumber":"12345",
+				"SerialNumber":"67890"
+			},
+			"Objective":[
+				{"Id":"0",
+				"Manufacturer":"Zeiss",
+				"Model":"Plan-Apochromat 20x/0.8",
+				"LotNumber":"12345",
+				"SerialNumber":"67890",
+				"NominalMagnification":"20x",
+				"LensNA":"0.8",
+				"Immersion":"Air",
+				"WorkingDistance":"0.55 mm"
+				},
+				{"Id":"1",
+				"Manufacturer":"Leica",
+				"Model":"HC PL APO 63x/1.4 OIL",
+				"LotNumber":"136",
+				"SerialNumber":"121",
+				"NominalMagnification":"63x",
+				"LensNA":"1.4",
+				"Immersion":"Oil",
+				"WorkingDistance":"0.14 mm"
+				}
+			],
+			"Detector":[
+				{"Id":"0",
+				"Manufacturer":"Zeiss",
+				"Model":"Axiocam 506 mono",
+				"LotNumber":"12345",
+				"SerialNumber":"67890",
+				"Type":"CMOS",
+				"Voltage":"2.55",
+				"Gain":"25.0",
+				"Offset":"1.25",
+				"Zoom":"2.5",
+				"AmplificationGain":"3"
+				},
+				{"Id":"1",
+				"Manufacturer":"Leica",
+				"Model":"DMC6200",
+				"LotNumber":"136",
+				"SerialNumber":"121",
+				"Type":"CMOS"
+				}
+			],
+			"Filter":[
+				{"Id":"0",
+				"Manufacturer":"Zeiss",
+				"Model":"DAPI",
+				"FilterWheel":"super duper",
+				"LotNumber":"12345",
+				"SerialNumber":"67890",
+				"Type":"BandPass",
+				"TransmittanceRange":{
+					"CutIn":"450",
+					"CutOut":"490",
+					"CutInTolerance":"5",
+					"CutOutTolerance":"5",
+					"Transmittance":"0.9"
+					}
+				},
+				{"Id":"1",
+				"Manufacturer":"Leica",
+				"Model":"HDO",
+				"FilterWheel":"super duper",
+				"LotNumber":"136",
+				"SerialNumber":"121",
+				"Type":"BandPass",
+				"TransmittanceRange":{
+					"CutIn":"680",
+					"CutOut":"720",
+					"CutInTolerance":"7.5",
+					"CutOutTolerance":"15.6",
+					"Transmittance":"0.85"
+					}
+				},
+				{"Id":"2",
+				"Manufacturer":"Leica",
+				"Model":"MIOR",
+				"FilterWheel":"super duper",
+				"LotNumber":"24",
+				"SerialNumber":"5678",
+				"Type":"BandPass",
+				"TransmittanceRange":{
+					"CutIn":"555",
+					"CutOut":"580",
+					"CutInTolerance":"7",
+					"CutOutTolerance":"2.5",
+					"Transmittance":"0.92"
+					}
+				},
+				{"Id":"3",
+				"Manufacturer":"Olympus",
+				"Model":"MEGA",
+				"FilterWheel":"super duper",
+				"LotNumber":"16",
+				"SerialNumber":"18559211",
+				"Type":"MultiPass",
+				"TransmittanceRange":{
+					"CutIn":"520",
+					"CutOut":"545",
+					"CutInTolerance":"5",
+					"CutOutTolerance":"5",
+					"Transmittance":"0.9"
+					}
+				}
+			],
+			"FilterSet":[
+				{"Id":"0",
+				"Manufacturer":"Chroma",
+				"Model":"DAPI",
+				"LotNumber":"12345",
+				"SerialNumber":"67890",
+				"ExcitationFilter":["0"],
+				"EmissionFilter":["1"]
+				},
+				{"Id":"1",
+				"Manufacturer":"Chroma",
+				"Model":"GFP",
+				"LotNumber":"136",
+				"SerialNumber":"121",
+				"ExcitationFilter":["2"],
+				"EmissionFilter":["3"]
+				},
+				{"Id":"2",
+				"Manufacturer":"Chroma",
+				"Model":"Senseless Multipass",
+				"LotNumber":"136",
+				"SerialNumber":"121",
+				"ExcitationFilter":["0","2"],
+				"EmissionFilter":["1","3"]
+				}
+			],
+			"Channel":[
+				{
+				"ContrastMethod": "Brightfield",
+				"ExposureTime": {
+					"Value": "10.105",
+					"Unit": "ms"
+					},
+				"LightPath": {
+					"ExcitationFilter": ["0"],
+					"EmissionFilter": ["1"]
+					},
+				"FilterSet":"0",
+				"DetectorSettings": {
+					"Binning": "1x1",
+					"Gain": "25.0",
+					"Integration": "3",
+					"Offset": "1.25",
+					"ReadoutRate": "25",
+					"Voltage": "2.55",
+					"Zoom": "2.5",
+					"Detector": "0"
+					},
+				"DeltaT": {
+					"Value": "25.6",
+					"Unit": "s"
+					}
+				},
+				{
+				"ContrastMethod": "DELETE",
+				"ExposureTime": {
+					"Value": "80.0",
+					"Unit": "ms"
+					},
+				"LightPath": {
+					"ExcitationFilter": "2",
+					"EmissionFilter": "3"
+					},
+				"FilterSet":"2"
+				},
+				{
+				"ContrastMethod": "Fluorescence",
+				"ExposureTime": {
+					"Value": "7821",
+					"Unit": "ms"
+					},
+				"LightPath": {
+					"ExcitationFilter": ["2"],
+					"EmissionFilter": ["3"]
+					},
+				"FilterSet":"0",
+				"DetectorSettings": {
+					"Binning": "1x1",
+					"Gain": "25.0",
+					"Integration": "3",
+					"Offset": "1.25",
+					"ReadoutRate": "25",
+					"Voltage": "2.55",
+					"Zoom": "2.5",
+					"Detector": "0"
+					},
+				"DeltaT": {
+					"Value": "25.6",
+					"Unit": "s"
+					}
+				}
+			]
+		}
+	}
+}

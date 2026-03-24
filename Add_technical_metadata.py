@@ -177,6 +177,50 @@ def _get_multiple_config_nodes(merged_metadata, node_name):
         merged_metadata[node_name] = normalized
     return normalized
 
+
+def _copy_instrument_children_safe(instrument, child_name, query_service=None):
+    """
+    Safely copy instrument child collections even when the underlying Ice sequence
+    is not loaded on a freshly saved raw InstrumentI.
+    """
+    copier_by_child = {
+        "Detector": instrument.copyDetector,
+        "Objective": instrument.copyObjective,
+        "Filter": instrument.copyFilter,
+        "FilterSet": instrument.copyFilterSet,
+    }
+    query_by_child = {
+        "Detector": "SELECT d FROM Detector d WHERE d.instrument.id = :id",
+        "Objective": "SELECT o FROM Objective o WHERE o.instrument.id = :id",
+        "Filter": "SELECT f FROM Filter f WHERE f.instrument.id = :id",
+        "FilterSet": "SELECT fs FROM FilterSet fs WHERE fs.instrument.id = :id",
+    }
+
+    copier = copier_by_child.get(child_name)
+    if copier is None:
+        return []
+
+    try:
+        copied = copier()
+        return copied if copied else []
+    except Exception as exc:
+        # Newly created/just-saved InstrumentI can have unloaded child sequences.
+        if "UnloadedEntityException" not in str(exc):
+            raise
+        print(f"  Warning: Instrument {child_name} collection is unloaded. Refreshing via query.")
+
+    if query_service is None or instrument is None or instrument.getId() is None:
+        return []
+
+    params = omero.sys.ParametersI()
+    params.addId(instrument.getId()._val)
+    query = query_by_child.get(child_name)
+    if query is None:
+        return []
+
+    refreshed = query_service.findAllByQuery(query, params)
+    return refreshed if refreshed else []
+
 #################
 # Main function #
 #################
@@ -220,7 +264,7 @@ def set_new_metadata(conn, script_params, config):
               , json.dumps(merged_metadata, indent=2, default=str))
 
         # get the InstrumentI object
-        instrument = image.getInstrument()._obj
+        instrument = image.getInstrument()._obj if image.getInstrument() else None
         # if no instrument exists, create a new one
         if not instrument:
             instrument = InstrumentI()
@@ -240,7 +284,10 @@ def set_new_metadata(conn, script_params, config):
             if microscope:
                 existing_metadata = _get_attribute_presence(microscope, MICROSCOPE_ATTRS)
             if not microscope:
+                # create a new Microscope and link it to the instrument, 
+                # so we have a place to put the microscope metadata from the config
                 microscope = MicroscopeI()
+                microscope.setType(types_service.getEnumeration("MicroscopeType", "Unknown"))
                 print("  no microscope object linked to instrument, created new one")
                 existing_metadata = _empty_attribute_presence(MICROSCOPE_ATTRS)
             
@@ -284,6 +331,8 @@ def set_new_metadata(conn, script_params, config):
             instrument.setMicroscope(microscope)
             # save the modified instrument
             instrument = update_service.saveAndReturnObject(instrument)
+            # debug
+            print(f"  updated microscope with id {microscope.getId()._val} and instrument with id {instrument.getId()._val}")
 
         ##############
         # Detectors  #
@@ -293,7 +342,8 @@ def set_new_metadata(conn, script_params, config):
         if "Detector" in merged_metadata:
             detector_configs = _get_multiple_config_nodes(merged_metadata, "Detector")
             # get detectors --> order is random
-            detectors = instrument.copyDetector()
+            detectors = _copy_instrument_children_safe(instrument, "Detector", query_service)
+            matched_detectors = {}
 
             if detectors:
                 matched_detectors = match_detectors_to_config(detectors, detector_configs)
@@ -324,6 +374,7 @@ def set_new_metadata(conn, script_params, config):
                 for i in range(len(detector_configs)):
                     new_detector = DetectorI()
                     new_detector.setInstrument(instrument)
+                    new_detector.setType(types_service.getEnumeration("DetectorType", "Unknown"))
                     new_detector = update_service.saveAndReturnObject(new_detector)
                     config_id = str(detector_configs[i].get("Id", i))
                     matched_detectors[config_id] = new_detector.getId()._val
@@ -405,7 +456,7 @@ def set_new_metadata(conn, script_params, config):
         if "Objective" in merged_metadata:
             objective_configs = _get_multiple_config_nodes(merged_metadata, "Objective")
             # get objectives --> order changes
-            objectives = instrument.copyObjective()
+            objectives = _copy_instrument_children_safe(instrument, "Objective", query_service)
             matched_objectives = {}
 
             if objectives:
@@ -536,7 +587,7 @@ def set_new_metadata(conn, script_params, config):
             # get Filters from the instrument
             # WARNING: There can exist Filter without TransmittanceRange -> not cutIn/cutOut values
 
-            filters = instrument.copyFilter()
+            filters = _copy_instrument_children_safe(instrument, "Filter", query_service)
             existing_metadata = {}
             matched_filters = {}
 
@@ -647,7 +698,7 @@ def set_new_metadata(conn, script_params, config):
         # check if we need to touch FilterSets at all
         if "FilterSet" in merged_metadata:
             filter_set_configs = _get_multiple_config_nodes(merged_metadata, "FilterSet")
-            filter_sets = instrument.copyFilterSet()
+            filter_sets = _copy_instrument_children_safe(instrument, "FilterSet", query_service)
             matched_filter_sets = {}
 
             if filter_sets:
@@ -1077,7 +1128,7 @@ def set_new_metadata(conn, script_params, config):
             image_counter+=1
             total_metadata_added+=metadata_added
     # compose return message
-    message = "DONE"
+    message = "DONE.\n"
     return message, image_counter, total_metadata_added
 
 def match_filters_to_config(conn, filters, config_filters):
@@ -1611,12 +1662,14 @@ def merge_static_dynamic_metadata(static_metadata, resolved_dynamic_metadata):
     """
     conflicts = []
 
-    def _normalize_multiple_nodes(node):
+    def _normalize_multiple_nodes(node, depth=0):
         if isinstance(node, dict):
             out = {}
             for k, v in node.items():
-                normalized_value = _normalize_multiple_nodes(v)
-                if k in MULTIPLE_LIST_NODES:
+                normalized_value = _normalize_multiple_nodes(v, depth + 1)
+                # Only normalize top-level object collections, not nested references
+                # like Image.Objective or Channel.FilterSet/DetectorSettings.Detector.
+                if depth == 0 and k in MULTIPLE_LIST_NODES:
                     if normalized_value is None:
                         out[k] = []
                     elif isinstance(normalized_value, list):
@@ -1627,20 +1680,20 @@ def merge_static_dynamic_metadata(static_metadata, resolved_dynamic_metadata):
                     out[k] = normalized_value
             return out
         if isinstance(node, list):
-            return [_normalize_multiple_nodes(x) for x in node]
+            return [_normalize_multiple_nodes(x, depth + 1) for x in node]
         return copy.deepcopy(node)
 
-    def _ensure_ids_for_multiple_nodes(node):
+    def _ensure_ids_for_multiple_nodes(node, depth=0):
         if isinstance(node, dict):
             for k, v in node.items():
-                if k in MULTIPLE_LIST_NODES and isinstance(v, list):
+                if depth == 0 and k in MULTIPLE_LIST_NODES and isinstance(v, list):
                     for idx, item in enumerate(v):
                         if isinstance(item, dict) and "Id" not in item:
                             item["Id"] = str(idx)
-                _ensure_ids_for_multiple_nodes(v)
+                _ensure_ids_for_multiple_nodes(v, depth + 1)
         elif isinstance(node, list):
             for item in node:
-                _ensure_ids_for_multiple_nodes(item)
+                _ensure_ids_for_multiple_nodes(item, depth + 1)
 
     def _merge_list_by_id(static_list, dynamic_list, path):
         def _item_key(item, idx):
@@ -1913,3 +1966,4 @@ if __name__ == "__main__":
 # - you have to hydrate child objects (e.g. TransmittanceRange of Filter) to access their attributes (e.g. cutIn/cutOut)
 #       only direct child objects of Instrument are loaded (Filter, Objective, Detector), 
 #       but not the next level (TransmittanceRange, Immersion, NominalMagnification, LensNA) --> need to query them separately by Id
+# - In a FileSet one Instrument (unique ID) can be linked to multiple Images

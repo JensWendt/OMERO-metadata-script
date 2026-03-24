@@ -224,27 +224,29 @@
 				"FilterSet":"2"
 				},
 				{
+				"ContrastMethod": "Fluorescence",
 				"ExposureTime": {
-					"Value": "10.0",
+					"Value": "7821",
 					"Unit": "ms"
-					}
-				},
-				{
-				"ExposureTime": {
-					"Value": "5.0",
-					"Unit": "ms"
-					}
-				},
-				{
-				"ExposureTime": {
-					"Value": "10.0",
-					"Unit": "ms"
-					}
-				},
-				{
-				"ExposureTime": {
-					"Value": "1000.0",
-					"Unit": "ms"
+					},
+				"LightPath": {
+					"ExcitationFilter": ["2"],
+					"EmissionFilter": ["3"]
+					},
+				"FilterSet":"0",
+				"DetectorSettings": {
+					"Binning": "1x1",
+					"Gain": "25.0",
+					"Integration": "3",
+					"Offset": "1.25",
+					"ReadoutRate": "25",
+					"Voltage": "2.55",
+					"Zoom": "2.5",
+					"Detector": "0"
+					},
+				"DeltaT": {
+					"Value": "25.6",
+					"Unit": "s"
 					}
 				}
 			]
