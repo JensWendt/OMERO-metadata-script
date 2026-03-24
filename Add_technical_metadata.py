@@ -153,6 +153,30 @@ LOGICAL_CHANNEL_ENUM_KEYS = {"Illumination": "Illumination",
     "ContrastMethod": "ContrastMethod",
     "AcquisitionMode": "AcquisitionMode",}
 
+
+def _as_multiple_config_list(node_value):
+    """Normalize a potentially single config node to a list for multiple-capable objects."""
+    if node_value is None:
+        return []
+    items = node_value if isinstance(node_value, list) else [node_value]
+    normalized = []
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        entry = dict(item)
+        if "Id" not in entry:
+            entry["Id"] = str(i)
+        normalized.append(entry)
+    return normalized
+
+
+def _get_multiple_config_nodes(merged_metadata, node_name):
+    """Return normalized list form for a multiple-capable config node and store it back."""
+    normalized = _as_multiple_config_list(merged_metadata.get(node_name, []))
+    if node_name in merged_metadata:
+        merged_metadata[node_name] = normalized
+    return normalized
+
 #################
 # Main function #
 #################
@@ -258,6 +282,8 @@ def set_new_metadata(conn, script_params, config):
             microscope = update_service.saveAndReturnObject(microscope)
             # link it to the instrument
             instrument.setMicroscope(microscope)
+            # save the modified instrument
+            instrument = update_service.saveAndReturnObject(instrument)
 
         ##############
         # Detectors  #
@@ -265,40 +291,42 @@ def set_new_metadata(conn, script_params, config):
 
         # check if we need to touch Detectors at all
         if "Detector" in merged_metadata:
+            detector_configs = _get_multiple_config_nodes(merged_metadata, "Detector")
             # get detectors --> order is random
             detectors = instrument.copyDetector()
 
             if detectors:
-                matched_detectors = match_detectors_to_config(detectors, merged_metadata.get("Detector", []))
-                if len(merged_metadata.get("Detector", [])) > len(detectors):
+                matched_detectors = match_detectors_to_config(detectors, detector_configs)
+                if len(detector_configs) > len(detectors):
                     print(f"  Warning: There are more detectors in the config than linked to the instrument of image '{image.getName()}'. "
                           "The script will try to match the existing detectors to the config detectors by their attributes, "
                           "and create new detectors for the unmatched config detectors.")
                     # create new detectors and match them to the yet unmatched config detectors
-                    for i in range(len(merged_metadata.get("Detector", [])) - len(detectors)):
+                    for i in range(len(detector_configs) - len(detectors)):
                         new_detector = DetectorI()
                         new_detector.setInstrument(instrument)
                         new_detector = update_service.saveAndReturnObject(new_detector)
                         # find the first unmatched config detector and link it to the new detector
-                        for config_detector in merged_metadata.get("Detector", []):
+                        for config_detector in detector_configs:
                             if config_detector["Id"] not in matched_detectors:
                                 matched_detectors[config_detector["Id"]] = new_detector.getId()._val
                                 print(f"Matched unmatched config detector {config_detector['Id']} to newly created detector {new_detector.getId()._val}.")
                                 break
                         detectors.append(new_detector)
-                if len(detectors) > len(merged_metadata.get("Detector", [])):
+                if len(detectors) > len(detector_configs):
                     print(f"  Warning: There are more detectors linked to the instrument of image '{image.getName()}' than defined in the config."
-                          "Detectors that cannot be matched will be ignored.")                
+                          "Detectors that cannot be matched will be ignored.")
                 
             else:
                 # create new Detectors according to config
                 detectors = []
                 # create new Detector(s)
-                for i in range(len(merged_metadata.get("Detector", []))):
+                for i in range(len(detector_configs)):
                     new_detector = DetectorI()
                     new_detector.setInstrument(instrument)
                     new_detector = update_service.saveAndReturnObject(new_detector)
-                    matched_detectors[str(i)] = new_detector.getId()._val
+                    config_id = str(detector_configs[i].get("Id", i))
+                    matched_detectors[config_id] = new_detector.getId()._val
                     detectors.append(new_detector)
                 print(f"  no detector object linked to instrument, created {len(detectors)} new one(s)")
 
@@ -309,7 +337,10 @@ def set_new_metadata(conn, script_params, config):
                 config_detector_id = next((k for k, v in matched_detectors.items() if v == detector.getId()._val), None)
                 # find the detector node where the "Id" attribute is the same as the config_detector_id
                 config_detector = next(
-                    (d for d in merged_metadata.get("Detector", []) if d.get("Id") == config_detector_id), None)
+                    (d for d in detector_configs if str(d.get("Id")) == str(config_detector_id)), None)
+                if config_detector is None:
+                    print(f"  Warning: Could not find matching detector config for detector {detector.getId()._val}. Skipping.")
+                    continue
                 # loop through detectors in the config
                 for key, value in config_detector.items():
                     if not _should_update(
@@ -363,6 +394,8 @@ def set_new_metadata(conn, script_params, config):
 
         # link it all back to the instrument
         instrument.addAllDetectorSet(detectors)
+        # save the modified instrument
+        instrument = update_service.saveAndReturnObject(instrument)
 
         ##############
         # Objectives #
@@ -370,37 +403,38 @@ def set_new_metadata(conn, script_params, config):
 
         # check if we need to touch Objectives at all
         if "Objective" in merged_metadata:
+            objective_configs = _get_multiple_config_nodes(merged_metadata, "Objective")
             # get objectives --> order changes
             objectives = instrument.copyObjective()
             matched_objectives = {}
 
             if objectives:
-                matched_objectives = match_objectives_to_config(objectives, merged_metadata.get("Objective", []))
-                if len(merged_metadata.get("Objective", [])) > len(objectives):
+                matched_objectives = match_objectives_to_config(objectives, objective_configs)
+                if len(objective_configs) > len(objectives):
                     print(f"  Warning: There are more objectives in the config than linked to the instrument of image '{image.getName()}'. "
                           "The script will try to match the existing objectives to the config objectives by their attributes, "
                           "and create new objectives for the unmatched config objectives.")
                     # create new objectives and match them to the yet unmatched config objectives
-                    for _ in range(len(merged_metadata.get("Objective", [])) - len(objectives)):
+                    for _ in range(len(objective_configs) - len(objectives)):
                         new_objective = ObjectiveI()
                         new_objective.setInstrument(instrument)
                         new_objective = update_service.saveAndReturnObject(new_objective)
                         # find the first unmatched config objective and link it to the new objective
-                        for i, config_objective in enumerate(merged_metadata.get("Objective", [])):
+                        for i, config_objective in enumerate(objective_configs):
                             config_id = str(config_objective.get("Id", i))
                             if config_id not in matched_objectives:
                                 matched_objectives[config_id] = new_objective.getId()._val
                                 print(f"Matched unmatched config objective {config_id} to newly created objective {new_objective.getId()._val}.")
                                 break
                         objectives.append(new_objective)
-                if len(objectives) > len(merged_metadata.get("Objective", [])):
+                if len(objectives) > len(objective_configs):
                     print(f"  Warning: There are more objectives linked to the instrument of image '{image.getName()}' than defined in the config."
                           "Objectives that cannot be matched will be ignored.")
             else:
                 # create new Objectives according to config
                 objectives = []
                 # create new Objective(s)
-                for i, config_objective in enumerate(merged_metadata.get("Objective", [])):
+                for i, config_objective in enumerate(objective_configs):
                     new_objective = ObjectiveI()
                     new_objective.setInstrument(instrument)
                     new_objective = update_service.saveAndReturnObject(new_objective)
@@ -416,9 +450,10 @@ def set_new_metadata(conn, script_params, config):
                 config_objective_id = next((k for k, v in matched_objectives.items() if v == objective.getId()._val), None)
                 # find the objective node where the "Id" attribute is the same as the config_objective_id
                 config_objective = next(
-                    (o for i, o in enumerate(merged_metadata.get("Objective", []))
+                    (o for i, o in enumerate(objective_configs)
                      if str(o.get("Id", i)) == str(config_objective_id)), None)
                 if config_objective is None:
+                    print(f"  Warning: Could not find matching objective config for objective {objective.getId()._val}. Skipping.")
                     continue
 
                 # loop through objectives in the config
@@ -468,7 +503,7 @@ def set_new_metadata(conn, script_params, config):
                         metadata_added+=1
                     elif key == "WorkingDistance":
                         wd = LengthI()
-                        wd.setValue(rdouble(float(value)))
+                        wd.setValue(float(value))
                         wd.setUnit(UnitsLength.MICROMETER)
                         objective.setWorkingDistance(wd)
                         metadata_added+=1
@@ -497,6 +532,7 @@ def set_new_metadata(conn, script_params, config):
         ##########
         # check if we need to touch Filters
         if "Filter" in merged_metadata:
+            filter_configs = _get_multiple_config_nodes(merged_metadata, "Filter")
             # get Filters from the instrument
             # WARNING: There can exist Filter without TransmittanceRange -> not cutIn/cutOut values
 
@@ -505,23 +541,23 @@ def set_new_metadata(conn, script_params, config):
             matched_filters = {}
 
             if filters:
-                matched_filters = match_filters_to_config(conn, filters, merged_metadata.get("Filter", []))
-                if len(merged_metadata.get("Filter", [])) > len(filters):
+                matched_filters = match_filters_to_config(conn, filters, filter_configs)
+                if len(filter_configs) > len(filters):
                     print(f"  Warning: There are more filters in the config than linked to the instrument of image '{image.getName()}'. "
                           "The script will try to match the existing filters to the config filters by their attributes, "
                           "and create new filters for the unmatched config filters.")
-                    for i in range(len(merged_metadata.get("Filter", [])) - len(filters)):
+                    for i in range(len(filter_configs) - len(filters)):
                         new_filter = FilterI()
                         new_filter.setInstrument(instrument)
                         new_filter = update_service.saveAndReturnObject(new_filter)
                         # find the first unmatched config filter and link it to the new filter
-                        for config_filter in merged_metadata.get("Filter", []):
+                        for config_filter in filter_configs:
                             if config_filter["Id"] not in matched_filters:
                                 matched_filters[config_filter["Id"]] = new_filter.getId()._val
                                 print(f"Matched unmatched config filter {config_filter['Id']} to newly created filter {new_filter.getId()._val}.")
                                 break
                         filters.append(new_filter)
-                if len(filters) > len(merged_metadata.get("Filter", [])):
+                if len(filters) > len(filter_configs):
                     print(f"  Warning: There are more filters linked to the instrument of image '{image.getName()}' than defined in the config."
                           "Filters that cannot be matched will be ignored.")
                                 
@@ -529,10 +565,11 @@ def set_new_metadata(conn, script_params, config):
                 # create new Filters according to config
                 filters = []
                 # create new Filter(s)
-                for i in range(len(merged_metadata.get("Filter", []))):
+                for i in range(len(filter_configs)):
                     new_filter = FilterI()
                     new_filter = update_service.saveAndReturnObject(new_filter)
-                    matched_filters[str(i)] = new_filter.getId()._val
+                    config_id = str(filter_configs[i].get("Id", i))
+                    matched_filters[config_id] = new_filter.getId()._val
                     filters.append(new_filter)
                 print(f"  no filter object linked to instrument, created {len(filters)} new one(s)")
             
@@ -544,7 +581,10 @@ def set_new_metadata(conn, script_params, config):
                 config_filter_id = next((k for k, v in matched_filters.items() if v == filter.getId()._val), None)
                 # find the filter node where the "Id" attribute is the same as the config_filter_id
                 config_filter = next(
-                    (f for f in merged_metadata.get("Filter", []) if f.get("Id") == config_filter_id), None)
+                    (f for f in filter_configs if str(f.get("Id")) == str(config_filter_id)), None)
+                if config_filter is None:
+                    print(f"  Warning: Could not find matching filter config for filter {filter.getId()._val}. Skipping.")
+                    continue
                 # loop through filters in the config
                 for key, value in config_filter.items():
                     if not _should_update(
@@ -579,19 +619,19 @@ def set_new_metadata(conn, script_params, config):
                         #    "CutOut":"490"
                         # }
                         # minimum CutIn and CutOut
-                        cut_in = rdouble(float(value.get("CutIn")))
-                        cut_out = rdouble(float(value.get("CutOut")))
+                        cut_in = float(value.get("CutIn"))
+                        cut_out = float(value.get("CutOut"))
                         t_range.setCutIn(LengthI(cut_in, UnitsLength.NANOMETER))
                         t_range.setCutOut(LengthI(cut_out, UnitsLength.NANOMETER))
                         # check for optional attributes
                         if "CutInTolerance" in value:
-                            cut_in_tol = rdouble(float(value.get("CutInTolerance")))
+                            cut_in_tol = float(value.get("CutInTolerance"))
                             t_range.setCutInTolerance(LengthI(cut_in_tol, UnitsLength.NANOMETER))
                         if "CutOutTolerance" in value:
-                            cut_out_tol = rdouble(float(value.get("CutOutTolerance")))
+                            cut_out_tol = float(value.get("CutOutTolerance"))
                             t_range.setCutOutTolerance(LengthI(cut_out_tol, UnitsLength.NANOMETER))
                         if "Transmittance" in value:
-                            transmittance = rdouble(float(value.get("Transmittance")))
+                            transmittance = float(value.get("Transmittance"))
                             t_range.setTransmittance(transmittance)
                         filter.setTransmittanceRange(t_range)
             
@@ -606,35 +646,36 @@ def set_new_metadata(conn, script_params, config):
 
         # check if we need to touch FilterSets at all
         if "FilterSet" in merged_metadata:
+            filter_set_configs = _get_multiple_config_nodes(merged_metadata, "FilterSet")
             filter_sets = instrument.copyFilterSet()
             matched_filter_sets = {}
 
             if filter_sets:
-                matched_filter_sets = match_filtersets_to_config(filter_sets, merged_metadata.get("FilterSet", []))
-                if len(merged_metadata.get("FilterSet", [])) > len(filter_sets):
+                matched_filter_sets = match_filtersets_to_config(filter_sets, filter_set_configs)
+                if len(filter_set_configs) > len(filter_sets):
                     print(f"  Warning: There are more filterSets in the config than linked to the instrument of image '{image.getName()}'. "
                           "The script will try to match the existing filterSets to the config filterSets by their attributes, "
                           "and create new filterSets for the unmatched config filterSets.")
                     # create new filterSets and match them to the yet unmatched config filterSets
-                    for _ in range(len(merged_metadata.get("FilterSet", [])) - len(filter_sets)):
+                    for _ in range(len(filter_set_configs) - len(filter_sets)):
                         new_filter_set = FilterSetI()
                         new_filter_set = update_service.saveAndReturnObject(new_filter_set)
                         # find the first unmatched config filterSet and link it to the new filterSet
-                        for config_filter_set in merged_metadata.get("FilterSet", []):
+                        for config_filter_set in filter_set_configs:
                             config_id = str(config_filter_set.get("Id"))
                             if config_id not in matched_filter_sets:
                                 matched_filter_sets[config_id] = new_filter_set.getId()._val
                                 print(f"Matched unmatched config filterSet {config_id} to newly created filterSet {new_filter_set.getId()._val}.")
                                 break
                         filter_sets.append(new_filter_set)
-                if len(filter_sets) > len(merged_metadata.get("FilterSet", [])):
+                if len(filter_sets) > len(filter_set_configs):
                     print(f"  Warning: There are more filterSets linked to the instrument of image '{image.getName()}' than defined in the config."
                           "FilterSets that cannot be matched will be ignored.")
             else:
                 # create new FilterSets according to config
                 filter_sets = []
                 # create new FilterSet(s)
-                for i, config_filter_set in enumerate(merged_metadata.get("FilterSet", [])):
+                for i, config_filter_set in enumerate(filter_set_configs):
                     new_filter_set = FilterSetI()
                     new_filter_set = update_service.saveAndReturnObject(new_filter_set)
                     config_id = str(config_filter_set.get("Id", i))
@@ -649,8 +690,9 @@ def set_new_metadata(conn, script_params, config):
                 config_filter_set_id = next((k for k, v in matched_filter_sets.items() if v == filter_set.getId()._val), None)
                 # find the filterSet node where the "Id" attribute is the same as the config_filter_set_id
                 config_filter_set = next(
-                    (fs for fs in merged_metadata.get("FilterSet", []) if str(fs.get("Id")) == str(config_filter_set_id)), None)
+                    (fs for fs in filter_set_configs if str(fs.get("Id")) == str(config_filter_set_id)), None)
                 if config_filter_set is None:
+                    print(f"  Warning: Could not find matching filterSet config for filterSet {filter_set.getId()._val}. Skipping.")
                     continue
 
                 # loop through filterSets in the config
@@ -748,21 +790,21 @@ def set_new_metadata(conn, script_params, config):
                 elif key == "PhysicalSizeX":
                     pixels = image.getPrimaryPixels()
                     pixel_size_x = LengthI()
-                    pixel_size_x.value = rdouble(float(value["Value"]))
+                    pixel_size_x.value = float(value["Value"])
                     pixel_size_x.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeX(pixel_size_x)
                     metadata_added+=1
                 elif key == "PhysicalSizeY":
                     pixels = image.getPrimaryPixels()
                     pixel_size_y = LengthI()
-                    pixel_size_y.value = rdouble(float(value["Value"]))
+                    pixel_size_y.value = float(value["Value"])
                     pixel_size_y.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeY(pixel_size_y)
                     metadata_added+=1
                 elif key == "PhysicalSizeZ":
                     pixels = image.getPrimaryPixels()
                     pixel_size_z = LengthI()
-                    pixel_size_z.value = rdouble(float(value["Value"]))
+                    pixel_size_z.value = float(value["Value"])
                     pixel_size_z.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeZ(pixel_size_z)
                     metadata_added+=1
@@ -812,7 +854,7 @@ def set_new_metadata(conn, script_params, config):
                     metadata_added+=1
                 elif key == "PinHoleSize":
                     pin_hole_size = LengthI()
-                    pin_hole_size.value = rdouble(float(value))
+                    pin_hole_size.value = float(value)
                     pin_hole_size.unit = UnitsLength.MICROMETER
                     logical_channel.setPinHoleSize(pin_hole_size)
                     metadata_added+=1
@@ -826,13 +868,13 @@ def set_new_metadata(conn, script_params, config):
                     metadata_added+=1
                 elif key == "ExcitationWavelength":
                     excitation_wavelength = LengthI()
-                    excitation_wavelength.value = rdouble(float(value))
+                    excitation_wavelength.value = float(value)
                     excitation_wavelength.unit = UnitsLength.NANOMETER
                     logical_channel.setExcitationWave(excitation_wavelength)
                     metadata_added+=1
                 elif key == "EmissionWavelength":
                     emission_wavelength = LengthI()
-                    emission_wavelength.value = rdouble(float(value))
+                    emission_wavelength.value = float(value)
                     emission_wavelength.unit = UnitsLength.NANOMETER
                     logical_channel.setEmissionWave(emission_wavelength)
                     metadata_added+=1
@@ -1288,11 +1330,12 @@ def _apply_delete_value(obj, key, attr_map, types_service=None, enum_key_map=Non
 
     if enum_key_map and key in enum_key_map and types_service is not None:
         enum_class = enum_key_map.get(key)
+        fallback_value = "1x1" if enum_class == "Binning" else "Unknown"
         try:
-            unknown_enum = types_service.getEnumeration(enum_class, "Unknown")
-            setattr(obj, attr_name, unknown_enum)
+            enum_value = types_service.getEnumeration(enum_class, fallback_value)
+            setattr(obj, attr_name, enum_value)
         except Exception as exc:
-            print(f"Warning: Could not set enum '{key}' to 'Unknown': {exc}")
+            print(f"Warning: Could not set enum '{key}' to '{fallback_value}': {exc}")
         return
 
     setattr(obj, attr_name, None)
@@ -1573,10 +1616,13 @@ def merge_static_dynamic_metadata(static_metadata, resolved_dynamic_metadata):
             out = {}
             for k, v in node.items():
                 normalized_value = _normalize_multiple_nodes(v)
-                if k in MULTIPLE_LIST_NODES and isinstance(normalized_value, dict):
-                    out[k] = [normalized_value]
-                elif k in MULTIPLE_LIST_NODES and normalized_value is None:
-                    out[k] = []
+                if k in MULTIPLE_LIST_NODES:
+                    if normalized_value is None:
+                        out[k] = []
+                    elif isinstance(normalized_value, list):
+                        out[k] = normalized_value
+                    else:
+                        out[k] = [normalized_value]
                 else:
                     out[k] = normalized_value
             return out
@@ -1855,11 +1901,12 @@ if __name__ == "__main__":
 # - check if I can remove the "Series Metadata" section from the original metadata GUI
 # - why is there a duplicate line "Serial number" for Microscope in the GUI???
 # - refactor match_dynamic_metadata to just print keys it didnt find, omit the missing_keys return
-# - check logic for unnecessary savings of objects
+# - check logic for unnecessary savings of objects --> https://forum.image.sc/t/how-to-choose-an-update-strategy-for-omero-objects/119760/2
 # - REMOVE attributes:
 #       - setattr(obj, attr, None)
 #       - for enum types: set to "Unknown" (true "Deletion" not possible, gets displayed as "Unknown" in the GUI))
-#       - how to delete objects properly --> deleteObject() won't work --> setX(None)
+#       - how to delete objects properly --> Objects like Filter, Objective, Detector cannot be deleted
+#           see https://forum.image.sc/t/how-to-delete-specific-omero-objects/119714
 
 # Fun Facts:
 # - Multiples like Filters are not being created in the same order on Import of the same Image
