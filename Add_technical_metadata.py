@@ -39,8 +39,9 @@ import omero
 # special imports
 from omero.rtypes import rint, rlong, rstring, rfloat, rdouble, wrap
 from omero.model import InstrumentI, MicroscopeI, ObjectiveI, TransmittanceRangeI, ObjectiveSettingsI \
-    , LengthI, DetectorI, DetectorSettingsI, FilterI, FilterSetI, LightPathI, TimeI, ElectricPotentialI
-from omero.model.enums import UnitsLength, UnitsTime, UnitsElectricPotential
+    , LengthI, DetectorI, DetectorSettingsI, FilterI, FilterSetI, LightPathI, TimeI, ElectricPotentialI \
+    , FrequencyI
+from omero.model.enums import UnitsLength, UnitsTime, UnitsElectricPotential, UnitsFrequency
 
 
 # get the config file and parse it as json
@@ -199,8 +200,12 @@ def set_new_metadata(conn, script_params, config):
         # if no instrument exists, create a new one
         if not instrument:
             instrument = InstrumentI()
-            instrument = update_service.saveAndReturnObject(instrument)
-            print("  no instrument object linked to image, created new one")
+            image._obj.setInstrument(instrument)
+            # save the image and get it new
+            update_service.saveObject(image._obj)
+            image = conn.getObject("Image", image_id)
+            instrument = image.getInstrument()._obj
+            print(f"  no instrument object linked to image, created new one 'id:{instrument.getId()._val}'")
 
         # get the hydrated instrument with linked Microscope, Detectors, Objectives, Filters and FilterSets
 
@@ -380,6 +385,8 @@ def set_new_metadata(conn, script_params, config):
         # Persist detector links by saving children directly (safe for unloaded collections).
         if "Detector" in merged_metadata:
             _link_instrument_children_safe(instrument, detectors, "Detector", update_service)
+            # save the modified instrument
+            instrument = update_service.saveAndReturnObject(instrument)
 
         ##############
         # Objectives #
@@ -504,6 +511,8 @@ def set_new_metadata(conn, script_params, config):
             
             # Persist objective links by saving children directly.
             _link_instrument_children_safe(instrument, objectives, "Objective", update_service)
+            # save the modified instrument
+            instrument = update_service.saveAndReturnObject(instrument)
 
             # select the objective for the image
             # objective_setting = ObjectiveSettingsI()
@@ -624,6 +633,8 @@ def set_new_metadata(conn, script_params, config):
             
             # Persist filter links by saving children directly.
             _link_instrument_children_safe(instrument, filters, "Filter", update_service)
+            # save the modified instrument
+            instrument = update_service.saveAndReturnObject(instrument)
 
         #############
         # FilterSet #
@@ -704,7 +715,7 @@ def set_new_metadata(conn, script_params, config):
                     elif key == "ExcitationFilter":
                         # get the hydrated object
                         params = omero.sys.ParametersI()
-                        params.addId(filter_set.getId()._val)
+                        params.map = {"id": rlong(filter_set.getId()._val)}
                         query = (
                             "SELECT DISTINCT fs FROM FilterSet fs "
                             "LEFT JOIN FETCH fs.excitationFilterLink exfl "
@@ -731,7 +742,7 @@ def set_new_metadata(conn, script_params, config):
                     elif key == "EmissionFilter":
                         # get the hydrated object
                         params = omero.sys.ParametersI()
-                        params.addId(filter_set.getId()._val)
+                        params.map = {"id": rlong(filter_set.getId()._val)}
                         query = (
                             "SELECT DISTINCT fs FROM FilterSet fs "
                             "LEFT JOIN FETCH fs.excitationFilterLink exfl "
@@ -760,6 +771,8 @@ def set_new_metadata(conn, script_params, config):
                         pass
             # Persist filterSet links by saving children directly.
             _link_instrument_children_safe(instrument, filter_sets, "FilterSet", update_service)
+            # save the modified instrument
+            instrument = update_service.saveAndReturnObject(instrument)
 
         ############
         # Dichroic #
@@ -771,63 +784,77 @@ def set_new_metadata(conn, script_params, config):
         #########
         # check if we need to touch the Image attributes at all
         if "Image" in merged_metadata:
-            existing_metadata = _get_attribute_presence(image, IMAGE_ATTRS)
+            # Work on a freshly loaded image object to reduce stale-graph lock issues.
+            image_obj = conn.getObject("Image", image_id)._obj
+            existing_metadata = _get_attribute_presence(image_obj, IMAGE_ATTRS)
             for key, value in merged_metadata.get("Image", {}).items():
                 # check if we should update/delete the attribute
                 if not _should_update(overwrite,existing_metadata,key,
-                    value=value,obj=image,attr_map=IMAGE_ATTRS,
+                    value=value,obj=image_obj,attr_map=IMAGE_ATTRS,
                     types_service=types_service,enum_key_map=None):
                     continue
 
                 if key == "Name":
-                    image.setName(wrap(value))
+                    image_obj.setName(wrap(value))
                     metadata_added+=1
                 # elif key == "AcquisitionDate":
                 #     # assuming the date is in ISO format
                 #     acquisition_date = datetime.fromisoformat(value)
-                #     image.setAcquisitionDate(acquisition_date)
+                #     image_obj.setAcquisitionDate(acquisition_date)
                 #     metadata_added+=1
                 elif key == "PhysicalSizeX":
-                    pixels = image.getPrimaryPixels()
+                    pixels = image_obj.getPrimaryPixels()
                     pixel_size_x = LengthI()
                     pixel_size_x.value = float(value["Value"])
                     pixel_size_x.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeX(pixel_size_x)
+                    
                     metadata_added+=1
                 elif key == "PhysicalSizeY":
-                    pixels = image.getPrimaryPixels()
+                    pixels = image_obj.getPrimaryPixels()
                     pixel_size_y = LengthI()
                     pixel_size_y.value = float(value["Value"])
                     pixel_size_y.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeY(pixel_size_y)
+                    update_service.saveObject(pixels)
                     metadata_added+=1
                 elif key == "PhysicalSizeZ":
-                    pixels = image.getPrimaryPixels()
+                    pixels = image_obj.getPrimaryPixels()
                     pixel_size_z = LengthI()
                     pixel_size_z.value = float(value["Value"])
                     pixel_size_z.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeZ(pixel_size_z)
+                    update_service.saveObject(pixels)
                     metadata_added+=1
                 elif key == "TimeIncrement":
-                    pixels = image.getPrimaryPixels()
+                    pixels = image_obj.getPrimaryPixels()
                     time_increment = TimeI()
                     time_increment.value = rdouble(float(value["Value"]))
                     time_increment.unit = types_service.getEnumeration("UnitsTime", value["Unit"])
                     pixels.setTimeIncrement(time_increment)
+                    update_service.saveObject(pixels)
                     metadata_added+=1
                 elif key == "Objective":
-                    objective_setting = image.getObjectiveSettings()
+                    objective_setting = image_obj.getObjectiveSettings()
                     if not objective_setting:
                         objective_setting = ObjectiveSettingsI()
-                        objective_setting.setInstrument(instrument)
-                        objective_setting = update_service.saveAndReturnObject(objective_setting)
                     objective_config_id = str(value)
                     objective_id = matched_objectives.get(objective_config_id)
-                    if objective_id:
-                        objective = next(objective for objective in objectives if objective.getId()._val == objective_id)
+                    if objective_id is None:
+                        print(f"  Warning: Could not resolve objective id for config objective '{objective_config_id}'.")
+                        continue
+                    # Reload complete objective object and set it on this fresh image object.
+                    params = omero.sys.ParametersI()
+                    params.map = {"id": rlong(objective_id)}
+                    query = "SELECT o FROM Objective o WHERE o.id = :id"
+                    objective = query_service.findByQuery(query, params)
                     objective_setting.setObjective(objective)
-                    image.setObjectiveSettings(objective_setting)
+                    image_obj.setObjectiveSettings(objective_setting)
                     metadata_added+=1
+            # save the changes
+            update_service.saveObject(image_obj)
+        # in case we updated the image object, get the updated wrapper
+        image = conn.getObject("Image", image_id) if "Image" in merged_metadata else image
 
         ############
         # Channels #
@@ -838,6 +865,7 @@ def set_new_metadata(conn, script_params, config):
         channels = image.getChannels(noRE=True)
         for i, channel in enumerate(channels):
             logical_channel = channel._obj.getLogicalChannel()
+            print(f"now processing logical channel {logical_channel.getId()._val}")
             existing_metadata = {}
             existing_metadata = _get_attribute_presence(logical_channel, LOGICAL_CHANNEL_ATTRS)
             # we assume that there has to be a logical channel for each channel
@@ -898,12 +926,21 @@ def set_new_metadata(conn, script_params, config):
                 elif key == "DetectorSettings":
                     # try and get existing detectorSettings
                     detector_settings = logical_channel.getDetectorSettings()
-                    if not detector_settings:
+                    # if detector settings exist, get the loaded object
+                    if detector_settings:
+                        params = omero.sys.ParametersI()
+                        params.map = {"id": rlong(detector_settings.getId()._val)}
+                        query = "SELECT ds FROM DetectorSettings ds LEFT JOIN FETCH ds.detector d WHERE ds.id = :id"
+                        detector_settings = query_service.findByQuery(query, params)
+                    else:
                         # create new detectorSettings, if None are found
                         detector_settings = DetectorSettingsI()
                     for k, v in value.items():
                         if k == "Voltage":
-                            detector_settings.setVoltage(rdouble(float(v)))
+                            voltage = ElectricPotentialI()
+                            voltage.setValue(float(v))
+                            voltage.setUnit(UnitsElectricPotential.VOLT)
+                            detector_settings.setVoltage(voltage)
                             metadata_added+=1
                         elif k == "Gain":
                             detector_settings.setGain(rdouble(float(v)))
@@ -912,7 +949,10 @@ def set_new_metadata(conn, script_params, config):
                             detector_settings.setOffsetValue(rdouble(float(v)))
                             metadata_added+=1
                         elif k == "ReadoutRate":
-                            detector_settings.setReadOutRate(rdouble(float(v)))
+                            readout_rate = FrequencyI()
+                            readout_rate.setValue(float(v))
+                            readout_rate.setUnit(UnitsFrequency.HERTZ)
+                            detector_settings.setReadOutRate(readout_rate)
                             metadata_added+=1
                         elif k == "Binning":
                             binning = types_service.getEnumeration("Binning", v)
@@ -926,18 +966,22 @@ def set_new_metadata(conn, script_params, config):
                             metadata_added+=1
                         elif k ==  "Detector":
                             detector_id = matched_detectors[v]
-                            detector = next(detector for detector in detectors if detector.getId()._val == detector_id)
+                            # reload complete detector object to avoid optimistic lock exception
+                            params = omero.sys.ParametersI()
+                            params.map = {"id": rlong(detector_id)}
+                            query = "SELECT d FROM Detector d WHERE d.id = :id"
+                            detector = query_service.findByQuery(query, params)
                             detector_settings.setDetector(detector)
                             metadata_added+=1
-                        #  link the modified detectorSettings back to the logical channel
-                        logical_channel.setDetectorSettings(detector_settings)
+                    #  link the modified detectorSettings back to the logical channel
+                    logical_channel.setDetectorSettings(detector_settings)
                 elif key == "LightPath":
                     # check if a lightpath exists
                     lightpath = logical_channel.getLightPath()
                     if lightpath:
                         # get the hydrated object
                         params = omero.sys.ParametersI()
-                        params.addId(lightpath.getId()._val)
+                        params.map = {"id": rlong(lightpath.getId()._val)}
                         query = (
                             "SELECT DISTINCT lp FROM LightPath lp "
                             "LEFT JOIN FETCH lp.excitationFilterLink exfl "
@@ -949,13 +993,12 @@ def set_new_metadata(conn, script_params, config):
                             lightpath = loaded_lightpath
                     if not lightpath:
                         lightpath = LightPathI()
-                        lightpath.setInstrument(instrument)
                     for k, v in value.items():
                         if k == "ExcitationFilter":
                             # ASSUMPTION: the Filters are already set/handled
                             if filters and matched_filters:
                                 # removing the links to the old filters
-                                links = lightpath.copyExctitationFilterLink()
+                                links = lightpath.copyExcitationFilterLink()
                                 if links:
                                     for link in links:
                                         lightpath.removeLightPathExcitationFilterLinkFromBoth(link, bothSides=True)
@@ -993,7 +1036,11 @@ def set_new_metadata(conn, script_params, config):
                     pass
                 elif key == "FilterSet":
                     filterset_id = matched_filter_sets[value]
-                    filter_set = next(filter_set for filter_set in filter_sets if filter_set.getId()._val == filterset_id)
+                    # reload complete FilterSet object to avoid optimistic lock exception
+                    params = omero.sys.ParametersI()
+                    params.map = {"id": rlong(filterset_id)}
+                    query = "SELECT fs FROM FilterSet fs WHERE fs.id = :id"
+                    filter_set = query_service.findByQuery(query, params)
                     logical_channel.setFilterSet(filter_set)
                     metadata_added+=1
                     pass
@@ -1011,7 +1058,7 @@ def set_new_metadata(conn, script_params, config):
         # access PlaneInfo to set ExposureTime
         # hydrate the PlaneInfoSeq with a query for Pixels
         params = omero.sys.ParametersI()
-        params.addId(image_id)
+        params.map = {"id": rlong(image_id)}
         query = "SELECT p FROM Image i JOIN i.pixels p JOIN FETCH p.planeInfo pi WHERE i.id = :id"
         pixels= query_service.findAllByQuery(query, params)
         # query returns empty list if no PlaneInfo exists
@@ -1019,58 +1066,66 @@ def set_new_metadata(conn, script_params, config):
         # then we have to create new PlaneInfo objects for each channel
         # and link them to the Pixels
         if len(pixels) == 0:
-            pixels = image.getPrimaryPixels()._obj
+            query = "SELECT p FROM Image i JOIN i.pixels p WHERE i.id = :id"
+            pixels = query_service.findAllByQuery(query, params)[0]
             for i, channel in enumerate(merged_metadata.get("Channel", [])):
                 # create new PlaneInfo for each channel and set ExposureTime
                 plane_info = omero.model.PlaneInfoI()
                 print("  no planeInfo object linked to pixels, created new one")
-                exposuretime_span = rdouble(float(channel.get("ExposureTime", {}).get("Value", None)))
+                # Link directly via FK to avoid touching an unloaded planeInfo collection.
+                plane_info.setPixels(pixels)
+                plane_info.setTheC(rint(i))
+                plane_info.setTheT(rint(0))
+                plane_info.setTheZ(rint(0))
+                exposuretime_span = channel.get("ExposureTime", {}).get("Value", None)
                 exposuretime_unit = find_time_unit(channel.get("ExposureTime", {}).get("Unit", None))
                 if exposuretime_span is not None and exposuretime_unit is not None:
-                    exposure_time = omero.model.TimeI(exposuretime_span, exposuretime_unit)
+                    exposure_time = TimeI(float(exposuretime_span), exposuretime_unit)
+                    #debug
+                    print(f"  exposure time: \n    {float(exposuretime_span)}\n    {exposuretime_unit}")
                     plane_info.setExposureTime(exposure_time)
                     metadata_added+=1
-                delta_T_span = rdouble(float(channel.get("DeltaT", {}).get("Value", None)))
+                delta_T_span = channel.get("DeltaT", {}).get("Value", None)
                 delta_T_unit = find_time_unit(channel.get("DeltaT", {}).get("Unit", None))
                 if delta_T_span is not None and delta_T_unit is not None:
-                    delta_T = omero.model.TimeI(delta_T_span, delta_T_unit)
+                    delta_T = TimeI(float(delta_T_span), delta_T_unit)
                     plane_info.setDeltaT(delta_T)
                     metadata_added+=1
-                # save each new PlaneInfo object and link it to the Pixels
-                plane_info = update_service.saveObjectandReturn(plane_info)
-                pixels.addPlaneInfo(plane_info)
-            # save the Pixels with the new PlaneInfo objects
-            update_service.saveObject(pixels)
+                update_service.saveObject(plane_info)
 
         # if PlaneInfo exist we will loop through them and match them with 
         # Channel metadata according to their order
         elif len(pixels) > 0:
             plane_infos = pixels[0].copyPlaneInfo()
-            for i, plane_info in enumerate(plane_infos):
+            for plane_info in plane_infos:
+                # get the channel index, as copyPlaneInfo() returns a randomized list
+                ch = plane_info._theC._val
                 # set ExposureTime
-                exposuretime_span = merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Value", None)
+                exposuretime_span = merged_metadata.get("Channel", {})[ch].get("ExposureTime", {}).get("Value", None)
                 if exposuretime_span == DELETE_MARKER:
                     plane_info.setExposureTime(None)
                     metadata_added+=1
                 elif exposuretime_span is not None:
                     # convert to rdouble if not None
-                    exposuretime_span = rdouble(float(exposuretime_span))
-                    exposuretime_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("ExposureTime", {}).get("Unit", None))
+                    exposuretime_span = float(exposuretime_span)
+                    exposuretime_unit = find_time_unit(merged_metadata.get("Channel", {})[ch].get("ExposureTime", {}).get("Unit", None))
                     if exposuretime_span is not None and exposuretime_unit is not None:
-                        exposure_time = omero.model.TimeI(exposuretime_span, exposuretime_unit)
+                        #debug
+                        print(f"  exposure time: \n    {exposuretime_span}\n    {exposuretime_unit}")
+                        exposure_time = TimeI(exposuretime_span, exposuretime_unit)
                         plane_info.setExposureTime(exposure_time)
                         metadata_added+=1
                 # set DeltaT
-                delta_T_span = merged_metadata.get("Channel", {})[i].get("DeltaT", {}).get("Value", None)
+                delta_T_span = merged_metadata.get("Channel", {})[ch].get("DeltaT", {}).get("Value", None)
                 if delta_T_span == DELETE_MARKER:
                     plane_info.setDeltaT(None)
                     metadata_added+=1
                 elif delta_T_span is not None:
                     # convert to rdouble if not None
-                    delta_T_span = rdouble(float(delta_T_span))
-                    delta_T_unit = find_time_unit(merged_metadata.get("Channel", {})[i].get("DeltaT", {}).get("Unit", None))
+                    delta_T_span = float(delta_T_span)
+                    delta_T_unit = find_time_unit(merged_metadata.get("Channel", {})[ch].get("DeltaT", {}).get("Unit", None))
                     if delta_T_span is not None and delta_T_unit is not None:
-                        delta_T = omero.model.TimeI(delta_T_span, delta_T_unit)
+                        delta_T = TimeI(delta_T_span, delta_T_unit)
                         plane_info.setDeltaT(delta_T)
                         metadata_added+=1
             # save the Pixels object rather than the PlaneInfo objects
@@ -1079,11 +1134,14 @@ def set_new_metadata(conn, script_params, config):
         else:
             print(f"Something went wrong with image '{image_id}', "
                   "there are more than one Pixels objects linked to the image.")
-        
+        # save the image to persist all changes
+        # update_service.saveObject(image._obj)
+
         # add to the counters
         if metadata_added > 0:
             image_counter+=1
             total_metadata_added+=metadata_added
+    # Main image loop ends here
     # compose return message
     message = "DONE.\n"
     return message, image_counter, total_metadata_added
@@ -1157,7 +1215,7 @@ def _copy_instrument_children_safe(instrument, child_name, query_service=None):
         return []
 
     params = omero.sys.ParametersI()
-    params.addId(instrument.getId()._val)
+    params.map = {"id": rlong(instrument.getId()._val)}
     query = query_by_child.get(child_name)
     if query is None:
         return []
@@ -1223,7 +1281,7 @@ def match_filters_to_config(conn, filters, config_filters):
             return None, None
         tr_id = tr.getId()._val
         params = omero.sys.ParametersI()
-        params.addId(tr_id)
+        params.map = {"id": rlong(tr_id)}
         query = f"SELECT tr FROM TransmittanceRange tr WHERE tr.id = :id"
         loaded_tr = query_service.findByQuery(query, params)
         return loaded_tr.getCutIn().getValue(), loaded_tr.getCutOut().getValue()
@@ -1518,6 +1576,8 @@ def find_time_unit(unit_str):
     """
     creates the correct omero.model.enums.UnitsTime from a string
     """
+    if unit_str is None:
+        return None
     unit = None
     if unit_str.lower()=="ns":
         unit = UnitsTime.NANOSECOND
@@ -2027,6 +2087,10 @@ if __name__ == "__main__":
 # - check if I can remove the "Series Metadata" section from the original metadata GUI
 # - why is there a duplicate line "Serial number" for Microscope in the GUI???
 # - Dichro logic nochmal überprüfen, angelehnt an die Änderungen für Objectives, Detectors, Filters...
+# - Image descriptions
+# - Image PixelSizeX/Y/Z, TimeIncrement setzen
+# - Channel names
+# - FilterSets??
 
 # UNRESOLVED:
 # - check logic for unnecessary savings of objects --> https://forum.image.sc/t/how-to-choose-an-update-strategy-for-omero-objects/119760/2
