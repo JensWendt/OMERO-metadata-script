@@ -65,20 +65,20 @@
 				"Model":"Plan-Apochromat 20x/0.8",
 				"LotNumber":"12345",
 				"SerialNumber":"67890",
-				"NominalMagnification":"20x",
+				"NominalMagnification":"20",
 				"LensNA":"0.8",
 				"Immersion":"Air",
-				"WorkingDistance":"0.55 mm"
+				"WorkingDistance":"0.55"
 				},
 				{"Id":"1",
 				"Manufacturer":"Leica",
 				"Model":"HC PL APO 63x/1.4 OIL",
 				"LotNumber":"136",
 				"SerialNumber":"121",
-				"NominalMagnification":"63x",
+				"NominalMagnification":"63",
 				"LensNA":"1.4",
 				"Immersion":"Oil",
-				"WorkingDistance":"0.14 mm"
+				"WorkingDistance":"0.14"
 				}
 			],
 			"Detector":[

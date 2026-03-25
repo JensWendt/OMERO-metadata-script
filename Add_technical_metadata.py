@@ -403,6 +403,7 @@ def set_new_metadata(conn, script_params, config):
                         new_objective = ObjectiveI()
                         new_objective.setInstrument(instrument)
                         new_objective.setCorrection(types_service.getEnumeration("Correction", "Unknown"))
+                        new_objective.setImmersion(types_service.getEnumeration("Immersion", "Unknown"))
                         new_objective = update_service.saveAndReturnObject(new_objective)
                         # find the first unmatched config objective and link it to the new objective
                         for i, config_objective in enumerate(objective_configs):
@@ -423,6 +424,7 @@ def set_new_metadata(conn, script_params, config):
                     new_objective = ObjectiveI()
                     new_objective.setInstrument(instrument)
                     new_objective.setCorrection(types_service.getEnumeration("Correction", "Unknown"))
+                    new_objective.setImmersion(types_service.getEnumeration("Immersion", "Unknown"))
                     new_objective = update_service.saveAndReturnObject(new_objective)
                     config_id = str(config_objective.get("Id", i))
                     matched_objectives[config_id] = new_objective.getId()._val
@@ -490,7 +492,7 @@ def set_new_metadata(conn, script_params, config):
                     elif key == "WorkingDistance":
                         wd = LengthI()
                         wd.setValue(float(value))
-                        wd.setUnit(UnitsLength.MICROMETER)
+                        wd.setUnit(UnitsLength.MILLIMETER)
                         objective.setWorkingDistance(wd)
                         metadata_added+=1
                     elif key == "Iris":
@@ -551,6 +553,7 @@ def set_new_metadata(conn, script_params, config):
                 # create new Filter(s)
                 for i in range(len(filter_configs)):
                     new_filter = FilterI()
+                    new_filter.setInstrument(instrument)
                     new_filter = update_service.saveAndReturnObject(new_filter)
                     config_id = str(filter_configs[i].get("Id", i))
                     matched_filters[config_id] = new_filter.getId()._val
@@ -615,7 +618,7 @@ def set_new_metadata(conn, script_params, config):
                             cut_out_tol = float(value.get("CutOutTolerance"))
                             t_range.setCutOutTolerance(LengthI(cut_out_tol, UnitsLength.NANOMETER))
                         if "Transmittance" in value:
-                            transmittance = float(value.get("Transmittance"))
+                            transmittance = rdouble(float(value.get("Transmittance")))
                             t_range.setTransmittance(transmittance)
                         filter.setTransmittanceRange(t_range)
             
@@ -659,6 +662,7 @@ def set_new_metadata(conn, script_params, config):
                 # create new FilterSet(s)
                 for i, config_filter_set in enumerate(filter_set_configs):
                     new_filter_set = FilterSetI()
+                    new_filter_set.setInstrument(instrument)
                     new_filter_set = update_service.saveAndReturnObject(new_filter_set)
                     config_id = str(config_filter_set.get("Id", i))
                     matched_filter_sets[config_id] = new_filter_set.getId()._val
@@ -699,9 +703,17 @@ def set_new_metadata(conn, script_params, config):
                         metadata_added+=1
                     elif key == "ExcitationFilter":
                         # get the hydrated object
-                        query = f"SELECT fs FROM FilterSet fs JOIN FETCH fs.excitationFilterLink exfl"
-                        f" JOIN FETCH fs.emissionFilterLink emfl WHERE fs.id = {filter_set.getId()._val}"
-                        filter_set = query_service.findByQuery(query)
+                        params = omero.sys.ParametersI()
+                        params.addId(filter_set.getId()._val)
+                        query = (
+                            "SELECT DISTINCT fs FROM FilterSet fs "
+                            "LEFT JOIN FETCH fs.excitationFilterLink exfl "
+                            "LEFT JOIN FETCH fs.emissionFilterLink emfl "
+                            "WHERE fs.id = :id"
+                        )
+                        loaded_filter_set = _find_one_by_query_safe(query_service, query, params, "FilterSet")
+                        if loaded_filter_set is not None:
+                            filter_set = loaded_filter_set
                         # ASSUMPTION: the Filters are already set/handled
                         if filters and matched_filters:
                             # removing the links to the old filters
@@ -718,9 +730,17 @@ def set_new_metadata(conn, script_params, config):
                                 metadata_added+=1
                     elif key == "EmissionFilter":
                         # get the hydrated object
-                        query = f"SELECT fs FROM FilterSet fs JOIN FETCH fs.excitationFilterLink exfl"
-                        f" JOIN FETCH fs.emissionFilterLink emfl WHERE fs.id = {filter_set.getId()._val}"
-                        filter_set = query_service.findByQuery(query)
+                        params = omero.sys.ParametersI()
+                        params.addId(filter_set.getId()._val)
+                        query = (
+                            "SELECT DISTINCT fs FROM FilterSet fs "
+                            "LEFT JOIN FETCH fs.excitationFilterLink exfl "
+                            "LEFT JOIN FETCH fs.emissionFilterLink emfl "
+                            "WHERE fs.id = :id"
+                        )
+                        loaded_filter_set = _find_one_by_query_safe(query_service, query, params, "FilterSet")
+                        if loaded_filter_set is not None:
+                            filter_set = loaded_filter_set
                         # ASSUMPTION: the Filters are already set/handled
                         if filters and matched_filters:
                             # removing the links to the old filters
@@ -916,9 +936,17 @@ def set_new_metadata(conn, script_params, config):
                     lightpath = logical_channel.getLightPath()
                     if lightpath:
                         # get the hydrated object
-                        query = f"SELECT lp FROM LightPath lp JOIN FETCH lp.excitationFilterLink exfl"
-                        f" JOIN FETCH lp.emissionFilterLink emfl WHERE lp.id = {lightpath.getId()._val}"
-                        lightpath = query_service.findByQuery(query)
+                        params = omero.sys.ParametersI()
+                        params.addId(lightpath.getId()._val)
+                        query = (
+                            "SELECT DISTINCT lp FROM LightPath lp "
+                            "LEFT JOIN FETCH lp.excitationFilterLink exfl "
+                            "LEFT JOIN FETCH lp.emissionFilterLink emfl "
+                            "WHERE lp.id = :id"
+                        )
+                        loaded_lightpath = _find_one_by_query_safe(query_service, query, params, "LightPath")
+                        if loaded_lightpath is not None:
+                            lightpath = loaded_lightpath
                     if not lightpath:
                         lightpath = LightPathI()
                         lightpath.setInstrument(instrument)
@@ -1163,6 +1191,17 @@ def _link_instrument_children_safe(instrument, children, child_name, update_serv
         update_service.saveObject(child)
 
 
+def _find_one_by_query_safe(query_service, query, params, label):
+    """Return one row from findAllByQuery, tolerating duplicate root rows from JOIN FETCH."""
+    results = query_service.findAllByQuery(query, params)
+    if not results:
+        print(f"  Warning: Query for {label} returned no results.")
+        return None
+    if len(results) > 1:
+        print(f"  Warning: Query for {label} returned {len(results)} rows; using first result.")
+    return results[0]
+
+
 def match_filters_to_config(conn, filters, config_filters):
     """
     This is a helper function to match existing Filter objects to the config entries for Filters.
@@ -1183,8 +1222,10 @@ def match_filters_to_config(conn, filters, config_filters):
                   " cannot use cutIn/cutOut values for matching.")
             return None, None
         tr_id = tr.getId()._val
-        query = f"SELECT tr FROM TransmittanceRange tr WHERE tr.id = {tr_id}"
-        loaded_tr = query_service.findByQuery(query)
+        params = omero.sys.ParametersI()
+        params.addId(tr_id)
+        query = f"SELECT tr FROM TransmittanceRange tr WHERE tr.id = :id"
+        loaded_tr = query_service.findByQuery(query, params)
         return loaded_tr.getCutIn().getValue(), loaded_tr.getCutOut().getValue()
 
     if not filters or not config_filters:
@@ -1985,7 +2026,9 @@ if __name__ == "__main__":
 # ToDos:
 # - check if I can remove the "Series Metadata" section from the original metadata GUI
 # - why is there a duplicate line "Serial number" for Microscope in the GUI???
-# - refactor match_dynamic_metadata to just print keys it didnt find, omit the missing_keys return
+# - Dichro logic nochmal überprüfen, angelehnt an die Änderungen für Objectives, Detectors, Filters...
+
+# UNRESOLVED:
 # - check logic for unnecessary savings of objects --> https://forum.image.sc/t/how-to-choose-an-update-strategy-for-omero-objects/119760/2
 # - REMOVE attributes:
 #       - setattr(obj, attr, None)
