@@ -25,7 +25,7 @@ This script will add new technical metadata to images according to a custom conf
 
 # @author Jens Wendt
 # <a href="mailto:jens.wendt@uni-muenster.de">jens.wendt@uni-muenster.de</a>
-# @version 0.2
+# @version 0.2.2
 
 from curses import version
 import json
@@ -263,6 +263,11 @@ def set_new_metadata(conn, script_params, config):
                         " Please check your configuration file and the OME data model documentation.")
             # save the (changed) microscope
             microscope = update_service.saveAndReturnObject(microscope)
+            # reload a fresh instrument before linking to reduce optimistic lock risk
+            fresh_image = conn.getObject("Image", image_id)
+            fresh_instrument = fresh_image.getInstrument()._obj if fresh_image.getInstrument() else instrument
+            if fresh_instrument is not None:
+                instrument = fresh_instrument
             # link it to the instrument
             instrument.setMicroscope(microscope)
             # save the modified instrument
@@ -291,17 +296,30 @@ def set_new_metadata(conn, script_params, config):
                     for i in range(len(detector_configs) - len(detectors)):
                         new_detector = DetectorI()
                         new_detector.setInstrument(instrument)
+                        new_detector.setType(types_service.getEnumeration("DetectorType", "Unknown"))
+                        print("  created new detector")
                         new_detector = update_service.saveAndReturnObject(new_detector)
                         # find the first unmatched config detector and link it to the new detector
                         for config_detector in detector_configs:
                             if config_detector["Id"] not in matched_detectors:
                                 matched_detectors[config_detector["Id"]] = new_detector.getId()._val
-                                print(f"Matched unmatched config detector {config_detector['Id']} to newly created detector {new_detector.getId()._val}.")
+                                print(f"  Matched unmatched config detector {config_detector['Id']} to newly created detector {new_detector.getId()._val}.")
                                 break
                         detectors.append(new_detector)
-                if len(detectors) > len(detector_configs):
+                elif len(detectors) > len(detector_configs):
                     print(f"  Warning: There are more detectors linked to the instrument of image '{image.getName()}' than defined in the config."
                           "Detectors that cannot be matched will be ignored.")
+                # if no detectors could be matched, we bite the bullet and create new ones from scratch
+                if len(matched_detectors) == 0:
+                    for i in range(len(detector_configs)):
+                        new_detector = DetectorI()
+                        new_detector.setInstrument(instrument)
+                        new_detector.setType(types_service.getEnumeration("DetectorType", "Unknown"))
+                        new_detector = update_service.saveAndReturnObject(new_detector)
+                        config_id = str(detector_configs[i].get("Id", i))
+                        matched_detectors[config_id] = new_detector.getId()._val
+                        detectors.append(new_detector)
+                        print(f"  Warning: created new detector '{new_detector.getId()._val}' to match with the config.")
                 
             else:
                 # create new Detectors according to config
@@ -384,9 +402,7 @@ def set_new_metadata(conn, script_params, config):
 
         # Persist detector links by saving children directly (safe for unloaded collections).
         if "Detector" in merged_metadata:
-            _link_instrument_children_safe(instrument, detectors, "Detector", update_service)
-            # save the modified instrument
-            instrument = update_service.saveAndReturnObject(instrument)
+            instrument = _link_instrument_children_safe(conn, image_id, instrument, detectors, "Detector", update_service)
 
         ##############
         # Objectives #
@@ -417,7 +433,7 @@ def set_new_metadata(conn, script_params, config):
                             config_id = str(config_objective.get("Id", i))
                             if config_id not in matched_objectives:
                                 matched_objectives[config_id] = new_objective.getId()._val
-                                print(f"Matched unmatched config objective {config_id} to newly created objective {new_objective.getId()._val}.")
+                                print(f"  Matched unmatched config objective {config_id} to newly created objective {new_objective.getId()._val}.")
                                 break
                         objectives.append(new_objective)
                 if len(objectives) > len(objective_configs):
@@ -498,8 +514,10 @@ def set_new_metadata(conn, script_params, config):
                         metadata_added+=1
                     elif key == "WorkingDistance":
                         wd = LengthI()
-                        wd.setValue(float(value))
-                        wd.setUnit(UnitsLength.MILLIMETER)
+                        length_value = float(value["Value"]) if "Value" in value else 0.0
+                        wd.setValue(length_value)
+                        unit = find_length_unit(value["Unit"]) if "Unit" in value else UnitsLength.MICROMETER
+                        wd.setUnit(unit)
                         objective.setWorkingDistance(wd)
                         metadata_added+=1
                     elif key == "Iris":
@@ -510,9 +528,7 @@ def set_new_metadata(conn, script_params, config):
                 #update_service.saveObject(objective)
             
             # Persist objective links by saving children directly.
-            _link_instrument_children_safe(instrument, objectives, "Objective", update_service)
-            # save the modified instrument
-            instrument = update_service.saveAndReturnObject(instrument)
+            instrument = _link_instrument_children_safe(conn, image_id, instrument, objectives, "Objective", update_service)
 
             # select the objective for the image
             # objective_setting = ObjectiveSettingsI()
@@ -632,9 +648,7 @@ def set_new_metadata(conn, script_params, config):
                         filter.setTransmittanceRange(t_range)
             
             # Persist filter links by saving children directly.
-            _link_instrument_children_safe(instrument, filters, "Filter", update_service)
-            # save the modified instrument
-            instrument = update_service.saveAndReturnObject(instrument)
+            instrument = _link_instrument_children_safe(conn, image_id, instrument, filters, "Filter", update_service)
 
         #############
         # FilterSet #
@@ -770,9 +784,7 @@ def set_new_metadata(conn, script_params, config):
                         # missing logic to match Dichroics
                         pass
             # Persist filterSet links by saving children directly.
-            _link_instrument_children_safe(instrument, filter_sets, "FilterSet", update_service)
-            # save the modified instrument
-            instrument = update_service.saveAndReturnObject(instrument)
+            instrument = _link_instrument_children_safe(conn, image_id, instrument, filter_sets, "FilterSet", update_service)
 
         ############
         # Dichroic #
@@ -808,7 +820,7 @@ def set_new_metadata(conn, script_params, config):
                     pixel_size_x.value = float(value["Value"])
                     pixel_size_x.unit = types_service.getEnumeration("UnitsLength", value["Unit"])
                     pixels.setPhysicalSizeX(pixel_size_x)
-                    
+                    update_service.saveObject(pixels)
                     metadata_added+=1
                 elif key == "PhysicalSizeY":
                     pixels = image_obj.getPrimaryPixels()
@@ -836,8 +848,17 @@ def set_new_metadata(conn, script_params, config):
                     metadata_added+=1
                 elif key == "Objective":
                     objective_setting = image_obj.getObjectiveSettings()
+                    objective_setting_id = objective_setting.getId()._val if objective_setting else None
                     if not objective_setting:
                         objective_setting = ObjectiveSettingsI()
+                        objective_setting = update_service.saveAndReturnObject(objective_setting)
+                        objective_setting_id = objective_setting.getId()._val
+                    # get ObjectiveSettings with a query to avoid stale-graph issues when linking the objective later
+                    # and get it loaded=True
+                    params = omero.sys.ParametersI()
+                    params.map = {"id": rlong(objective_setting_id)}
+                    query = "SELECT os FROM ObjectiveSettings os LEFT JOIN FETCH os.objective o WHERE os.id = :id"
+                    objective_setting = query_service.findByQuery(query, params)
                     objective_config_id = str(value)
                     objective_id = matched_objectives.get(objective_config_id)
                     if objective_id is None:
@@ -849,6 +870,7 @@ def set_new_metadata(conn, script_params, config):
                     query = "SELECT o FROM Objective o WHERE o.id = :id"
                     objective = query_service.findByQuery(query, params)
                     objective_setting.setObjective(objective)
+                    objective_setting = update_service.saveAndReturnObject(objective_setting)
                     image_obj.setObjectiveSettings(objective_setting)
                     metadata_added+=1
             # save the changes
@@ -860,196 +882,197 @@ def set_new_metadata(conn, script_params, config):
         # Channels #
         ############
 
+        # check if we need to touch the Image attributes at all
+        if "Channel" in merged_metadata:
         # we need the logicalChannel object to actually
         # set the attributes
-        channels = image.getChannels(noRE=True)
-        for i, channel in enumerate(channels):
-            logical_channel = channel._obj.getLogicalChannel()
-            print(f"now processing logical channel {logical_channel.getId()._val}")
-            existing_metadata = {}
-            existing_metadata = _get_attribute_presence(logical_channel, LOGICAL_CHANNEL_ATTRS)
-            # we assume that there has to be a logical channel for each channel
-            ch = merged_metadata["Channel"][i]
-            for key, value in ch.items():
-                # check if we should update/delete the attribute
-                if not _should_update(overwrite,existing_metadata,key,
-                    value=value,obj=logical_channel,attr_map=LOGICAL_CHANNEL_ATTRS,
-                    types_service=types_service,enum_key_map=LOGICAL_CHANNEL_ENUM_KEYS):
-                    continue
+            channels = image.getChannels(noRE=True)
+            for i, channel in enumerate(channels):
+                logical_channel = channel._obj.getLogicalChannel()
+                existing_metadata = {}
+                existing_metadata = _get_attribute_presence(logical_channel, LOGICAL_CHANNEL_ATTRS)
+                # we assume that there has to be a logical channel for each channel
+                ch = merged_metadata["Channel"][i]
+                for key, value in ch.items():
+                    # check if we should update/delete the attribute
+                    if not _should_update(overwrite,existing_metadata,key,
+                        value=value,obj=logical_channel,attr_map=LOGICAL_CHANNEL_ATTRS,
+                        types_service=types_service,enum_key_map=LOGICAL_CHANNEL_ENUM_KEYS):
+                        continue
 
-                if key == "Name":
-                    logical_channel.setName(wrap(value))
-                    metadata_added+=1
-                elif key == "PinHoleSize":
-                    pin_hole_size = LengthI()
-                    pin_hole_size.value = float(value)
-                    pin_hole_size.unit = UnitsLength.MICROMETER
-                    logical_channel.setPinHoleSize(pin_hole_size)
-                    metadata_added+=1
-                elif key == "Illumination":
-                    illumination = types_service.getEnumeration("Illumination", value)
-                    logical_channel.setContrastMethod(illumination)
-                    metadata_added+=1
-                elif key == "ContrastMethod":
-                    contrast_method = types_service.getEnumeration("ContrastMethod", value)
-                    logical_channel.setContrastMethod(contrast_method)
-                    metadata_added+=1
-                elif key == "ExcitationWavelength":
-                    excitation_wavelength = LengthI()
-                    excitation_wavelength.value = float(value)
-                    excitation_wavelength.unit = UnitsLength.NANOMETER
-                    logical_channel.setExcitationWave(excitation_wavelength)
-                    metadata_added+=1
-                elif key == "EmissionWavelength":
-                    emission_wavelength = LengthI()
-                    emission_wavelength.value = float(value)
-                    emission_wavelength.unit = UnitsLength.NANOMETER
-                    logical_channel.setEmissionWave(emission_wavelength)
-                    metadata_added+=1
-                elif key == "Fluor":
-                    logical_channel.setFluor(wrap(value))
-                    metadata_added+=1
-                elif key == "NDFilter":
-                    logical_channel.setNdFilter(rdouble(float(value)))
-                    metadata_added+=1
-                elif key == "SamplesPerPixel":
-                    logical_channel.setSamplesPerPixel(rint(int(value)))
-                    metadata_added+=1
-                elif key == "AcquisitionMode":
-                    acquisition_mode = types_service.getEnumeration("AcquisitionMode", value)
-                    logical_channel.setAcquisitionMode(acquisition_mode)
-                    metadata_added+=1
-                elif key == "PockelCellSetting":
-                    logical_channel.setPockelCellSetting(rint(int(value)))
-                    metadata_added+=1
-                # link the correct detector to the channel
-                elif key == "DetectorSettings":
-                    # try and get existing detectorSettings
-                    detector_settings = logical_channel.getDetectorSettings()
-                    # if detector settings exist, get the loaded object
-                    if detector_settings:
-                        params = omero.sys.ParametersI()
-                        params.map = {"id": rlong(detector_settings.getId()._val)}
-                        query = "SELECT ds FROM DetectorSettings ds LEFT JOIN FETCH ds.detector d WHERE ds.id = :id"
-                        detector_settings = query_service.findByQuery(query, params)
-                    else:
-                        # create new detectorSettings, if None are found
-                        detector_settings = DetectorSettingsI()
-                    for k, v in value.items():
-                        if k == "Voltage":
-                            voltage = ElectricPotentialI()
-                            voltage.setValue(float(v))
-                            voltage.setUnit(UnitsElectricPotential.VOLT)
-                            detector_settings.setVoltage(voltage)
-                            metadata_added+=1
-                        elif k == "Gain":
-                            detector_settings.setGain(rdouble(float(v)))
-                            metadata_added+=1
-                        elif k == "Offset":
-                            detector_settings.setOffsetValue(rdouble(float(v)))
-                            metadata_added+=1
-                        elif k == "ReadoutRate":
-                            readout_rate = FrequencyI()
-                            readout_rate.setValue(float(v))
-                            readout_rate.setUnit(UnitsFrequency.HERTZ)
-                            detector_settings.setReadOutRate(readout_rate)
-                            metadata_added+=1
-                        elif k == "Binning":
-                            binning = types_service.getEnumeration("Binning", v)
-                            detector_settings.setBinning(binning)
-                            metadata_added+=1
-                        elif k == "Integration":
-                            detector_settings.setIntegration(rint(int(v)))
-                            metadata_added+=1
-                        elif k == "Zoom":
-                            detector_settings.setZoom(rdouble(float(v)))
-                            metadata_added+=1
-                        elif k ==  "Detector":
-                            detector_id = matched_detectors[v]
-                            # reload complete detector object to avoid optimistic lock exception
+                    if key == "Name":
+                        logical_channel.setName(wrap(value))
+                        metadata_added+=1
+                    elif key == "PinHoleSize":
+                        pin_hole_size = LengthI()
+                        pin_hole_size.value = float(value)
+                        pin_hole_size.unit = UnitsLength.MICROMETER
+                        logical_channel.setPinHoleSize(pin_hole_size)
+                        metadata_added+=1
+                    elif key == "Illumination":
+                        illumination = types_service.getEnumeration("Illumination", value)
+                        logical_channel.setContrastMethod(illumination)
+                        metadata_added+=1
+                    elif key == "ContrastMethod":
+                        contrast_method = types_service.getEnumeration("ContrastMethod", value)
+                        logical_channel.setContrastMethod(contrast_method)
+                        metadata_added+=1
+                    elif key == "ExcitationWavelength":
+                        excitation_wavelength = LengthI()
+                        excitation_wavelength.value = float(value)
+                        excitation_wavelength.unit = UnitsLength.NANOMETER
+                        logical_channel.setExcitationWave(excitation_wavelength)
+                        metadata_added+=1
+                    elif key == "EmissionWavelength":
+                        emission_wavelength = LengthI()
+                        emission_wavelength.value = float(value)
+                        emission_wavelength.unit = UnitsLength.NANOMETER
+                        logical_channel.setEmissionWave(emission_wavelength)
+                        metadata_added+=1
+                    elif key == "Fluor":
+                        logical_channel.setFluor(wrap(value))
+                        metadata_added+=1
+                    elif key == "NDFilter":
+                        logical_channel.setNdFilter(rdouble(float(value)))
+                        metadata_added+=1
+                    elif key == "SamplesPerPixel":
+                        logical_channel.setSamplesPerPixel(rint(int(value)))
+                        metadata_added+=1
+                    elif key == "AcquisitionMode":
+                        acquisition_mode = types_service.getEnumeration("AcquisitionMode", value)
+                        logical_channel.setAcquisitionMode(acquisition_mode)
+                        metadata_added+=1
+                    elif key == "PockelCellSetting":
+                        logical_channel.setPockelCellSetting(rint(int(value)))
+                        metadata_added+=1
+                    # link the correct detector to the channel
+                    elif key == "DetectorSettings":
+                        # try and get existing detectorSettings
+                        detector_settings = logical_channel.getDetectorSettings()
+                        # if detector settings exist, get the loaded object
+                        if detector_settings:
                             params = omero.sys.ParametersI()
-                            params.map = {"id": rlong(detector_id)}
-                            query = "SELECT d FROM Detector d WHERE d.id = :id"
-                            detector = query_service.findByQuery(query, params)
-                            detector_settings.setDetector(detector)
-                            metadata_added+=1
-                    #  link the modified detectorSettings back to the logical channel
-                    logical_channel.setDetectorSettings(detector_settings)
-                elif key == "LightPath":
-                    # check if a lightpath exists
-                    lightpath = logical_channel.getLightPath()
-                    if lightpath:
-                        # get the hydrated object
+                            params.map = {"id": rlong(detector_settings.getId()._val)}
+                            query = "SELECT ds FROM DetectorSettings ds LEFT JOIN FETCH ds.detector d WHERE ds.id = :id"
+                            detector_settings = query_service.findByQuery(query, params)
+                        else:
+                            # create new detectorSettings, if None are found
+                            detector_settings = DetectorSettingsI()
+                        for k, v in value.items():
+                            if k == "Voltage":
+                                voltage = ElectricPotentialI()
+                                voltage.setValue(float(v))
+                                voltage.setUnit(UnitsElectricPotential.VOLT)
+                                detector_settings.setVoltage(voltage)
+                                metadata_added+=1
+                            elif k == "Gain":
+                                detector_settings.setGain(rdouble(float(v)))
+                                metadata_added+=1
+                            elif k == "Offset":
+                                detector_settings.setOffsetValue(rdouble(float(v)))
+                                metadata_added+=1
+                            elif k == "ReadoutRate":
+                                readout_rate = FrequencyI()
+                                readout_rate.setValue(float(v))
+                                readout_rate.setUnit(UnitsFrequency.HERTZ)
+                                detector_settings.setReadOutRate(readout_rate)
+                                metadata_added+=1
+                            elif k == "Binning":
+                                binning = types_service.getEnumeration("Binning", v)
+                                detector_settings.setBinning(binning)
+                                metadata_added+=1
+                            elif k == "Integration":
+                                detector_settings.setIntegration(rint(int(v)))
+                                metadata_added+=1
+                            elif k == "Zoom":
+                                detector_settings.setZoom(rdouble(float(v)))
+                                metadata_added+=1
+                            elif k ==  "Detector":
+                                detector_id = matched_detectors[v]
+                                # reload complete detector object to avoid optimistic lock exception
+                                params = omero.sys.ParametersI()
+                                params.map = {"id": rlong(detector_id)}
+                                query = "SELECT d FROM Detector d WHERE d.id = :id"
+                                detector = query_service.findByQuery(query, params)
+                                detector_settings.setDetector(detector)
+                                metadata_added+=1
+                        #  link the modified detectorSettings back to the logical channel
+                        logical_channel.setDetectorSettings(detector_settings)
+                    elif key == "LightPath":
+                        # check if a lightpath exists
+                        lightpath = logical_channel.getLightPath()
+                        if lightpath:
+                            # get the hydrated object
+                            params = omero.sys.ParametersI()
+                            params.map = {"id": rlong(lightpath.getId()._val)}
+                            query = (
+                                "SELECT DISTINCT lp FROM LightPath lp "
+                                "LEFT JOIN FETCH lp.excitationFilterLink exfl "
+                                "LEFT JOIN FETCH lp.emissionFilterLink emfl "
+                                "WHERE lp.id = :id"
+                            )
+                            loaded_lightpath = _find_one_by_query_safe(query_service, query, params, "LightPath")
+                            if loaded_lightpath is not None:
+                                lightpath = loaded_lightpath
+                        if not lightpath:
+                            lightpath = LightPathI()
+                        for k, v in value.items():
+                            if k == "ExcitationFilter":
+                                # ASSUMPTION: the Filters are already set/handled
+                                if filters and matched_filters:
+                                    # removing the links to the old filters
+                                    links = lightpath.copyExcitationFilterLink()
+                                    if links:
+                                        for link in links:
+                                            lightpath.removeLightPathExcitationFilterLinkFromBoth(link, bothSides=True)
+                                    config_filter_ids = v
+
+                                    # adding the correct filters
+                                    for config_filter_id in config_filter_ids:
+                                        filter_obj_id = matched_filters[config_filter_id]
+                                        filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
+                                        lightpath.linkExcitationFilter(filter_obj)
+                                        metadata_added+=1
+                            elif k == "EmissionFilter":
+                                # ASSUMPTION: the Filters are already set/handled
+                                if filters and matched_filters:
+                                    # removing the links to the old filters
+                                    links = lightpath.copyEmissionFilterLink()
+                                    if links:
+                                        for link in links:
+                                            lightpath.removeLightPathEmissionFilterLinkFromBoth(link, bothSides=True)
+                                    config_filter_ids = v
+
+                                    # adding the correct filters
+                                    for config_filter_id in config_filter_ids:
+                                        filter_obj_id = matched_filters[config_filter_id]
+                                        filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
+                                        lightpath.linkEmissionFilter(filter_obj)
+                                        metadata_added+=1
+
+                    elif key == "PhotometricInterpretation":
+                        # not sure how to link this properly yet
+                        pass
+                        pass
+                    elif key == "LightSource":
+                        # not sure how to link this properly yet
+                        pass
+                    elif key == "FilterSet":
+                        filterset_id = matched_filter_sets[value]
+                        # reload complete FilterSet object to avoid optimistic lock exception
                         params = omero.sys.ParametersI()
-                        params.map = {"id": rlong(lightpath.getId()._val)}
-                        query = (
-                            "SELECT DISTINCT lp FROM LightPath lp "
-                            "LEFT JOIN FETCH lp.excitationFilterLink exfl "
-                            "LEFT JOIN FETCH lp.emissionFilterLink emfl "
-                            "WHERE lp.id = :id"
-                        )
-                        loaded_lightpath = _find_one_by_query_safe(query_service, query, params, "LightPath")
-                        if loaded_lightpath is not None:
-                            lightpath = loaded_lightpath
-                    if not lightpath:
-                        lightpath = LightPathI()
-                    for k, v in value.items():
-                        if k == "ExcitationFilter":
-                            # ASSUMPTION: the Filters are already set/handled
-                            if filters and matched_filters:
-                                # removing the links to the old filters
-                                links = lightpath.copyExcitationFilterLink()
-                                if links:
-                                    for link in links:
-                                        lightpath.removeLightPathExcitationFilterLinkFromBoth(link, bothSides=True)
-                                config_filter_ids = v
+                        params.map = {"id": rlong(filterset_id)}
+                        query = "SELECT fs FROM FilterSet fs WHERE fs.id = :id"
+                        filter_set = query_service.findByQuery(query, params)
+                        logical_channel.setFilterSet(filter_set)
+                        metadata_added+=1
+                        pass
+                    elif key == "OTF":
+                        # not sure how to link this properly yet
+                        pass
 
-                                # adding the correct filters
-                                for config_filter_id in config_filter_ids:
-                                    filter_obj_id = matched_filters[config_filter_id]
-                                    filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
-                                    lightpath.linkExcitationFilter(filter_obj)
-                                    metadata_added+=1
-                        elif k == "EmissionFilter":
-                            # ASSUMPTION: the Filters are already set/handled
-                            if filters and matched_filters:
-                                # removing the links to the old filters
-                                links = lightpath.copyEmissionFilterLink()
-                                if links:
-                                    for link in links:
-                                        lightpath.removeLightPathEmissionFilterLinkFromBoth(link, bothSides=True)
-                                config_filter_ids = v
-
-                                # adding the correct filters
-                                for config_filter_id in config_filter_ids:
-                                    filter_obj_id = matched_filters[config_filter_id]
-                                    filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
-                                    lightpath.linkEmissionFilter(filter_obj)
-                                    metadata_added+=1
-
-                elif key == "PhotometricInterpretation":
-                    # not sure how to link this properly yet
-                    pass
-                    pass
-                elif key == "LightSource":
-                    # not sure how to link this properly yet
-                    pass
-                elif key == "FilterSet":
-                    filterset_id = matched_filter_sets[value]
-                    # reload complete FilterSet object to avoid optimistic lock exception
-                    params = omero.sys.ParametersI()
-                    params.map = {"id": rlong(filterset_id)}
-                    query = "SELECT fs FROM FilterSet fs WHERE fs.id = :id"
-                    filter_set = query_service.findByQuery(query, params)
-                    logical_channel.setFilterSet(filter_set)
-                    metadata_added+=1
-                    pass
-                elif key == "OTF":
-                    # not sure how to link this properly yet
-                    pass
-
-            # save the changes to the logical channel
-            update_service.saveObject(logical_channel)
+                # save the changes to the logical channel
+                update_service.saveObject(logical_channel)
 
         #--------
         #|Planes|
@@ -1081,8 +1104,6 @@ def set_new_metadata(conn, script_params, config):
                 exposuretime_unit = find_time_unit(channel.get("ExposureTime", {}).get("Unit", None))
                 if exposuretime_span is not None and exposuretime_unit is not None:
                     exposure_time = TimeI(float(exposuretime_span), exposuretime_unit)
-                    #debug
-                    print(f"  exposure time: \n    {float(exposuretime_span)}\n    {exposuretime_unit}")
                     plane_info.setExposureTime(exposure_time)
                     metadata_added+=1
                 delta_T_span = channel.get("DeltaT", {}).get("Value", None)
@@ -1143,7 +1164,7 @@ def set_new_metadata(conn, script_params, config):
             total_metadata_added+=metadata_added
     # Main image loop ends here
     # compose return message
-    message = "DONE.\n"
+    message = "SUCCESS!\n"
     return message, image_counter, total_metadata_added
 
 
@@ -1224,13 +1245,13 @@ def _copy_instrument_children_safe(instrument, child_name, query_service=None):
     return refreshed if refreshed else []
 
 
-def _link_instrument_children_safe(instrument, children, child_name, update_service):
+def _link_instrument_children_safe(conn, image_id, instrument, children, child_name, update_service):
     """
     Link children to an instrument without calling Instrument.addAll* methods,
     which can fail when child collections are unloaded on raw InstrumentI.
     """
     if instrument is None or not children:
-        return
+        return instrument
 
     setter_by_child = {
         "Detector": "setInstrument",
@@ -1240,13 +1261,22 @@ def _link_instrument_children_safe(instrument, children, child_name, update_serv
     }
     setter_name = setter_by_child.get(child_name)
     if setter_name is None:
-        return
+        return instrument
+
+    # Always use a freshly loaded full Instrument object to avoid stale version writes.
+    try:
+        fresh_image = conn.getObject("Image", image_id)
+        fresh_instrument = fresh_image.getInstrument()._obj if fresh_image.getInstrument() else instrument
+    except Exception:
+        fresh_instrument = instrument
 
     for child in children:
         setter = getattr(child, setter_name, None)
         if callable(setter):
-            setter(instrument)
+            setter(fresh_instrument)
         update_service.saveObject(child)
+
+    return fresh_instrument
 
 
 def _find_one_by_query_safe(query_service, query, params, label):
@@ -1332,15 +1362,15 @@ def match_detectors_to_config(detectors, config_detectors):
         for detector in detectors:
             if detector.getSerialNumber() and config_detector.get("SerialNumber") and detector.getSerialNumber().getValue() == config_detector.get("SerialNumber"):
                 matched_detectors[config_detector["Id"]] = detector.getId()._val
-                print(f"Matched config detector {config_detector['Id']} to existing detector {detector.getId()._val} by serialNumber.")
+                print(f"  Matched config detector {config_detector['Id']} to existing detector {detector.getId()._val} by serialNumber.")
                 break
             elif detector.getModel() and config_detector.get("Model") and detector.getModel().getValue() == config_detector.get("Model"):
                 matched_detectors[config_detector["Id"]] = detector.getId()._val
-                print(f"Matched config detector {config_detector['Id']} to existing detector {detector.getId()._val} by model.")
+                print(f"  Matched config detector {config_detector['Id']} to existing detector {detector.getId()._val} by model.")
                 break
 
     if len(matched_detectors) < len(config_detectors):
-        print("Warning: Not all detectors in the config could be matched to existing detectors of the image. "
+        print("  Warning: Not all detectors in the config could be matched to existing detectors of the image. "
               "Unmatched config detectors will be created anew.")
 
     # end result, dict {"0": omero_detector0_id, "1": omero_detector1_id, ...}
@@ -1598,6 +1628,30 @@ def find_time_unit(unit_str):
 
     return unit
 
+def find_length_unit(unit_str):
+    """
+    creates the correct omero.model.enums.UnitsLength from a string
+    """
+    if unit_str is None:
+        return None
+    unit = None
+    if unit_str.lower()=="nm":
+        unit = UnitsLength.NANOMETER
+    elif unit_str.lower()=="µm" or unit_str.lower()=="um":
+        unit = UnitsLength.MICROMETER
+    elif unit_str.lower()=="mm":
+        unit = UnitsLength.MILLIMETER
+    elif unit_str.lower()=="cm":
+        unit = UnitsLength.CENTIMETER
+    elif unit_str.lower()=="m":
+        unit = UnitsLength.METER
+    else:
+        print("The length unit could not be correctly identified. Please check"
+              " your configuration file. Supported length units are:"
+              " nm, µm (or um), mm, cm, m.")
+
+    return unit
+
 def apply_formula(value, formula):
     """
     Supports simple formulas like '/1000000', '*2', '+5', '-3'.
@@ -1651,7 +1705,7 @@ def match_dynamic_metadata(structured_annotations, config_json):
 
     def _normalize_measurement(spec_resolved):
         """
-        {"Name"|"Value": x, "Formula": "/1000", "Unit"|"unit": "ms"} -> {"value": y, "unit": "ms"}
+        {"Name"|"Value": x, "Formula": "/1000", "Unit"|"unit": "ms"} -> {"Value": y, "Unit": "ms"}
         """
         if not isinstance(spec_resolved, dict):
             return spec_resolved
@@ -1665,7 +1719,17 @@ def match_dynamic_metadata(structured_annotations, config_json):
         if "Formula" in spec_resolved:
             value = apply_formula(value, spec_resolved["Formula"])
 
-        normalized = {"value": value, "unit": spec_resolved[unit_key]}
+        resolved_unit = spec_resolved[unit_key]
+        if isinstance(resolved_unit, str) and "|" in resolved_unit:
+            unit_candidates = [v for k, v in structured_annotations.items() if k.startswith(resolved_unit)]
+            if len(unit_candidates) == 1:
+                resolved_unit = unit_candidates[0]
+            elif len(unit_candidates) > 1:
+                resolved_unit = unit_candidates[0]
+            else:
+                missing_keys.append(resolved_unit)
+
+        normalized = {"Value": value, "Unit": resolved_unit}
         for k, v in spec_resolved.items():
             if k not in {"Name", "Value", "Formula", "Unit", "unit"}:
                 normalized[k] = v
@@ -1696,12 +1760,26 @@ def match_dynamic_metadata(structured_annotations, config_json):
                     continue
 
                 values = []
-                for raw_val in raw_values:
+                resolved_units = None
+                if unit_key is not None:
+                    unit_spec = spec[unit_key]
+                    if isinstance(unit_spec, str) and "|" in unit_spec:
+                        unit_candidates = _collect_prefixed_values(unit_spec)
+                        if unit_candidates:
+                            resolved_units = unit_candidates
+                        else:
+                            missing_keys.append(unit_spec)
+                for idx, raw_val in enumerate(raw_values):
                     value = raw_val
                     if "Formula" in spec:
                         value = apply_formula(value, spec["Formula"])
                     if unit_key is not None:
-                        value = {"value": value, "unit": spec[unit_key]}
+                        if resolved_units:
+                            unit_idx = idx if idx < len(resolved_units) else 0
+                            unit_value = resolved_units[unit_idx]
+                        else:
+                            unit_value = spec[unit_key]
+                        value = {"Value": value, "Unit": unit_value}
                     values.append(value)
 
                 resolved_fields[field] = values
@@ -1836,8 +1914,19 @@ def merge_static_dynamic_metadata(static_metadata, resolved_dynamic_metadata):
                 return f"__index_{idx}"
             return f"__scalar_{idx}"
 
+        def _template_item(item):
+            if not isinstance(item, dict):
+                return item
+            # Keep dynamic per-item identity/control fields (e.g. Id/Multiple)
+            # while inheriting static defaults for the actual metadata fields.
+            return {k: v for k, v in item.items() if k not in {"Id", "Multiple"}}
+
         static_map = {_item_key(item, i): item for i, item in enumerate(static_list)}
         dynamic_map = {_item_key(item, i): item for i, item in enumerate(dynamic_list)}
+
+        broadcast_template = None
+        if len(static_list) == 1 and isinstance(static_list[0], dict):
+            broadcast_template = _template_item(static_list[0])
 
         merged_keys = list(static_map.keys())
         for key in dynamic_map:
@@ -1851,7 +1940,11 @@ def merge_static_dynamic_metadata(static_metadata, resolved_dynamic_metadata):
             elif key in static_map:
                 merged_list.append(copy.deepcopy(static_map[key]))
             else:
-                merged_list.append(copy.deepcopy(dynamic_map[key]))
+                dynamic_item = dynamic_map[key]
+                if broadcast_template is not None and isinstance(dynamic_item, dict):
+                    merged_list.append(merge(broadcast_template, dynamic_item, f"{path}[{key}]"))
+                else:
+                    merged_list.append(copy.deepcopy(dynamic_item))
         return merged_list
 
     def merge(static_node, dynamic_node, path=""):
@@ -2047,7 +2140,7 @@ def run_script():
             "Overwrite_existing_technical_metadata", grouping="4", optional=False, default=False,
             description="Check if you want to overwrite existing technical metadata."),
 
-        version="0.2",
+        version="0.2.2",
         authors=["Jens Wendt"],
         institutions=["University of Münster"],
         contact="jens.wendt@uni-muenster.de",
@@ -2090,7 +2183,8 @@ if __name__ == "__main__":
 # - Image descriptions
 # - Image PixelSizeX/Y/Z, TimeIncrement setzen
 # - Channel names
-# - FilterSets??
+# - FilterSets?? have they been created/linked?
+# - better print messages
 
 # UNRESOLVED:
 # - check logic for unnecessary savings of objects --> https://forum.image.sc/t/how-to-choose-an-update-strategy-for-omero-objects/119760/2
@@ -2102,6 +2196,7 @@ if __name__ == "__main__":
 
 # Fun Facts:
 # - Multiples like Filters are not being created in the same order on Import of the same Image
+# - Multiples like Filters or logicalChannels are being returned in random order --> need for matching algorithms
 # - you have to hydrate child objects (e.g. TransmittanceRange of Filter) to access their attributes (e.g. cutIn/cutOut)
 #       only direct child objects of Instrument are loaded (Filter, Objective, Detector), 
 #       but not the next level (TransmittanceRange, Immersion, NominalMagnification, LensNA) --> need to query them separately by Id

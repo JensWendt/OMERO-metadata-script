@@ -14,7 +14,13 @@
 				"DeltaT":{
 					"Value":"0",
 					"Unit":"s"
+				},
+				"DetectorSettings":{
+					"Detector":"0"
 				}
+			},
+			"Image":{
+				"Objective":"0"
 			}
 		},
 		"Dynamic":{
@@ -28,12 +34,15 @@
 				"NominalMagnification":"Information|Instrument|Objective|NominalMagnification",
 				"LensNA":"Information|Instrument|Objective|LensNA",
 				"Immersion":"Information|Instrument|Objective|Immersion",
-				"WorkingDistance":"Information|Instrument|Objective|WorkingDistance" 
+				"WorkingDistance":{
+						"Value":"Information|Instrument|Objective|WorkingDistance",
+						"Unit":"HardwareSetting|Configuration|Device|Range|Unit #01"
+						}
 			},
 			"Detector":{
-				"Multiple":false,
-				"Binning":"Information|Image|Channel|Binning #1",
-				"Model":"Information|Instrument|Detector|Name"
+					"Multiple":true,
+					"Binning":"Information|Image|Channel|Binning #",
+					"Model":"Information|Image|Channel|Detector|Id #"
 			},
 			"Channel":{
 				"Multiple":true,
