@@ -40,7 +40,7 @@ import omero
 from omero.rtypes import rint, rlong, rstring, rfloat, rdouble, wrap
 from omero.model import InstrumentI, MicroscopeI, ObjectiveI, TransmittanceRangeI, ObjectiveSettingsI \
     , LengthI, DetectorI, DetectorSettingsI, FilterI, FilterSetI, LightPathI, TimeI, ElectricPotentialI \
-    , FrequencyI
+    , FrequencyI, FilterSetExcitationFilterLinkI, FilterSetEmissionFilterLinkI
 from omero.model.enums import UnitsLength, UnitsTime, UnitsElectricPotential, UnitsFrequency
 
 
@@ -398,7 +398,7 @@ def set_new_metadata(conn, script_params, config):
                         detector.setAmplificationGain(rdouble(float(value)))
                         metadata_added+=1
                 # save the (possible) changes
-                #update_service.saveObject(detector)
+                update_service.saveObject(detector)
 
         # Persist detector links by saving children directly (safe for unloaded collections).
         if "Detector" in merged_metadata:
@@ -525,7 +525,7 @@ def set_new_metadata(conn, script_params, config):
                         metadata_added+=1
 
                 # do i need to save here?
-                #update_service.saveObject(objective)
+                update_service.saveObject(objective)
             
             # Persist objective links by saving children directly.
             instrument = _link_instrument_children_safe(conn, image_id, instrument, objectives, "Objective", update_service)
@@ -646,6 +646,7 @@ def set_new_metadata(conn, script_params, config):
                             transmittance = rdouble(float(value.get("Transmittance")))
                             t_range.setTransmittance(transmittance)
                         filter.setTransmittanceRange(t_range)
+                update_service.saveObject(filter)
             
             # Persist filter links by saving children directly.
             instrument = _link_instrument_children_safe(conn, image_id, instrument, filters, "Filter", update_service)
@@ -696,7 +697,13 @@ def set_new_metadata(conn, script_params, config):
 
             # loop through all filterSets
             for filter_set in filter_sets:
+                loaded_filter_set = _load_filter_set_by_id(query_service, filter_set.getId()._val)
+                if loaded_filter_set is not None:
+                    filter_set = loaded_filter_set
+
                 existing_metadata = _get_attribute_presence(filter_set, FILTER_SET_ATTRS)
+                filter_set_dirty = False
+
                 # get matching config filterSet, with filter_set.getId()._val
                 config_filter_set_id = next((k for k, v in matched_filter_sets.items() if v == filter_set.getId()._val), None)
                 # find the filterSet node where the "Id" attribute is the same as the config_filter_set_id
@@ -712,77 +719,98 @@ def set_new_metadata(conn, script_params, config):
                     if not _should_update(overwrite,existing_metadata,key,
                         value=value,obj=filter_set,attr_map=FILTER_SET_ATTRS,
                         types_service=types_service,enum_key_map=None):
+                        print(f"  skipping attribute '{key}' for filterSet with id {filter_set.getId()._val} because it is already set and overwrite is False.")
                         continue
 
                     if key == "Manufacturer":
                         filter_set.setManufacturer(wrap(value))
+                        filter_set_dirty = True
                         metadata_added+=1
                     elif key == "Model":
                         filter_set.setModel(wrap(value))
+                        filter_set_dirty = True
                         metadata_added+=1
                     elif key == "LotNumber":
                         filter_set.setLotNumber(wrap(value))
+                        filter_set_dirty = True
                         metadata_added+=1
                     elif key == "SerialNumber":
                         filter_set.setSerialNumber(wrap(value))
+                        filter_set_dirty = True
                         metadata_added+=1
-                    elif key == "ExcitationFilter":
-                        # get the hydrated object
-                        params = omero.sys.ParametersI()
-                        params.map = {"id": rlong(filter_set.getId()._val)}
-                        query = (
-                            "SELECT DISTINCT fs FROM FilterSet fs "
-                            "LEFT JOIN FETCH fs.excitationFilterLink exfl "
-                            "LEFT JOIN FETCH fs.emissionFilterLink emfl "
-                            "WHERE fs.id = :id"
-                        )
-                        loaded_filter_set = _find_one_by_query_safe(query_service, query, params, "FilterSet")
-                        if loaded_filter_set is not None:
-                            filter_set = loaded_filter_set
-                        # ASSUMPTION: the Filters are already set/handled
-                        if filters and matched_filters:
-                            # removing the links to the old filters
-                            links = filter_set.copyExcitationFilterLink()
-                            for link in links:
-                                filter_set.removeFilterSetExcitationFilterLinkFromBoth(link, bothSides=True)
-                            config_filter_ids = value
-
-                            # adding the correct filters
-                            for config_filter_id in config_filter_ids:
-                                filter_obj_id = matched_filters[config_filter_id]
-                                filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
-                                filter_set.linkExcitationFilter(filter_obj)
-                                metadata_added+=1
-                    elif key == "EmissionFilter":
-                        # get the hydrated object
-                        params = omero.sys.ParametersI()
-                        params.map = {"id": rlong(filter_set.getId()._val)}
-                        query = (
-                            "SELECT DISTINCT fs FROM FilterSet fs "
-                            "LEFT JOIN FETCH fs.excitationFilterLink exfl "
-                            "LEFT JOIN FETCH fs.emissionFilterLink emfl "
-                            "WHERE fs.id = :id"
-                        )
-                        loaded_filter_set = _find_one_by_query_safe(query_service, query, params, "FilterSet")
-                        if loaded_filter_set is not None:
-                            filter_set = loaded_filter_set
-                        # ASSUMPTION: the Filters are already set/handled
-                        if filters and matched_filters:
-                            # removing the links to the old filters
-                            links = filter_set.copyEmissionFilterLink()
-                            for link in links:
-                                filter_set.removeFilterSetEmissionFilterLinkFromBoth(link, bothSides=True)
-                            config_filter_ids = value
-
-                            # adding the correct filters
-                            for config_filter_id in config_filter_ids:
-                                filter_obj_id = matched_filters[config_filter_id]
-                                filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
-                                filter_set.linkEmissionFilter(filter_obj)
-                                metadata_added+=1
                     elif key == "Dichroic":
                         # missing logic to match Dichroics
                         pass
+
+                    if key == "ExcitationFilter":
+                        # ASSUMPTION: the Filters are already set/handled
+                        if filters and matched_filters:
+                            if filter_set_dirty:
+                                filter_set = update_service.saveAndReturnObject(filter_set)
+                                filter_set_dirty = False
+                            # reload FilterSet to reduce optimistic lock risk
+                            refreshed_filter_set = _load_filter_set_by_id(query_service, filter_set.getId()._val)
+                            if refreshed_filter_set is not None:
+                                filter_set = refreshed_filter_set
+                            # removing the links to the old filters
+                            links = filter_set.copyExcitationFilterLink()
+                            if links:
+                                for link in links:
+                                    filter_set.removeFilterSetExcitationFilterLinkFromBoth(link, bothSides=True)
+                                # again some saving/reloading gymnastics to reduce optimistic lock risk
+                                filter_set = update_service.saveAndReturnObject(filter_set)
+                                refreshed_filter_set = _load_filter_set_by_id(query_service, filter_set.getId()._val)
+                                if refreshed_filter_set is not None:
+                                    filter_set = refreshed_filter_set
+                            config_filter_ids = value
+
+                            # adding the correct filters
+                            for config_filter_id in config_filter_ids:
+                                filter_obj_id = matched_filters[config_filter_id]
+                                filter_obj = _load_filter_by_id(query_service, filter_obj_id)
+                                if filter_obj is not None:
+                                    fs_exc_link = FilterSetExcitationFilterLinkI()
+                                    fs_exc_link.setParent(filter_set)
+                                    fs_exc_link.setChild(filter_obj)
+                                    update_service.saveObject(fs_exc_link)
+                                    metadata_added+=1
+
+                    elif key == "EmissionFilter":
+                        # ASSUMPTION: the Filters are already set/handled
+                        if filters and matched_filters:
+                            if filter_set_dirty:
+                                filter_set = update_service.saveAndReturnObject(filter_set)
+                                filter_set_dirty = False
+                            # reload FilterSet to reduce optimistic lock risk
+                            refreshed_filter_set = _load_filter_set_by_id(query_service, filter_set.getId()._val)
+                            if refreshed_filter_set is not None:
+                                filter_set = refreshed_filter_set
+                            # removing the links to the old filters
+                            links = filter_set.copyEmissionFilterLink()
+                            if links:
+                                for link in links:
+                                    filter_set.removeFilterSetEmissionFilterLinkFromBoth(link, bothSides=True)
+                                # again some saving/reloading gymnastics to reduce optimistic lock risk
+                                filter_set = update_service.saveAndReturnObject(filter_set)
+                                refreshed_filter_set = _load_filter_set_by_id(query_service, filter_set.getId()._val)
+                                if refreshed_filter_set is not None:
+                                    filter_set = refreshed_filter_set
+                            config_filter_ids = value
+
+                            # adding the correct filters
+                            for config_filter_id in config_filter_ids:
+                                filter_obj_id = matched_filters[config_filter_id]
+                                filter_obj = _load_filter_by_id(query_service, filter_obj_id)
+                                if filter_obj is not None:
+                                    fs_em_link = FilterSetEmissionFilterLinkI()
+                                    fs_em_link.setParent(filter_set)
+                                    fs_em_link.setChild(filter_obj)
+                                    update_service.saveObject(fs_em_link)
+                                    metadata_added+=1
+
+                if filter_set_dirty:
+                    filter_set = update_service.saveAndReturnObject(filter_set)
+
             # Persist filterSet links by saving children directly.
             instrument = _link_instrument_children_safe(conn, image_id, instrument, filter_sets, "FilterSet", update_service)
 
@@ -1030,9 +1058,10 @@ def set_new_metadata(conn, script_params, config):
                                     # adding the correct filters
                                     for config_filter_id in config_filter_ids:
                                         filter_obj_id = matched_filters[config_filter_id]
-                                        filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
-                                        lightpath.linkExcitationFilter(filter_obj)
-                                        metadata_added+=1
+                                        filter_obj = _load_filter_by_id(query_service, filter_obj_id)
+                                        if filter_obj is not None:
+                                            lightpath.linkExcitationFilter(filter_obj)
+                                            metadata_added+=1
                             elif k == "EmissionFilter":
                                 # ASSUMPTION: the Filters are already set/handled
                                 if filters and matched_filters:
@@ -1046,9 +1075,10 @@ def set_new_metadata(conn, script_params, config):
                                     # adding the correct filters
                                     for config_filter_id in config_filter_ids:
                                         filter_obj_id = matched_filters[config_filter_id]
-                                        filter_obj = next(filter for filter in filters if filter.getId()._val == filter_obj_id)
-                                        lightpath.linkEmissionFilter(filter_obj)
-                                        metadata_added+=1
+                                        filter_obj = _load_filter_by_id(query_service, filter_obj_id)
+                                        if filter_obj is not None:
+                                            lightpath.linkEmissionFilter(filter_obj)
+                                            metadata_added+=1
 
                     elif key == "PhotometricInterpretation":
                         # not sure how to link this properly yet
@@ -1271,6 +1301,14 @@ def _link_instrument_children_safe(conn, image_id, instrument, children, child_n
         fresh_instrument = instrument
 
     for child in children:
+        current_instrument = None
+        getter = getattr(child, "getInstrument", None)
+        if callable(getter):
+            current_instrument = getter()
+        current_instrument_id = current_instrument.getId()._val if current_instrument and current_instrument.getId() else None
+        fresh_instrument_id = fresh_instrument.getId()._val if fresh_instrument and fresh_instrument.getId() else None
+        if current_instrument_id == fresh_instrument_id:
+            continue
         setter = getattr(child, setter_name, None)
         if callable(setter):
             setter(fresh_instrument)
@@ -1288,6 +1326,39 @@ def _find_one_by_query_safe(query_service, query, params, label):
     if len(results) > 1:
         print(f"  Warning: Query for {label} returned {len(results)} rows; using first result.")
     return results[0]
+
+
+def _load_filter_by_id(query_service, filter_id):
+    """Reload a Filter by id so relationship saves do not carry stale Filter instances."""
+    if query_service is None or filter_id is None:
+        return None
+
+    params = omero.sys.ParametersI()
+    params.map = {"id": rlong(filter_id)}
+    query = "SELECT f FROM Filter f WHERE f.id = :id"
+    filter_obj = query_service.findByQuery(query, params)
+    if filter_obj is None:
+        print(f"  Warning: Could not reload Filter {filter_id} for linking.")
+    return filter_obj
+
+
+def _load_filter_set_by_id(query_service, filter_set_id):
+    """Reload a FilterSet with excitation/emission links to keep relation writes on a fresh parent."""
+    if query_service is None or filter_set_id is None:
+        return None
+
+    params = omero.sys.ParametersI()
+    params.map = {"id": rlong(filter_set_id)}
+    query = (
+        "SELECT DISTINCT fs FROM FilterSet fs "
+        "LEFT JOIN FETCH fs.excitationFilterLink exfl "
+        "LEFT JOIN FETCH fs.emissionFilterLink emfl "
+        "WHERE fs.id = :id"
+    )
+    filter_set = _find_one_by_query_safe(query_service, query, params, "FilterSet")
+    if filter_set is None:
+        print(f"  Warning: Could not reload FilterSet {filter_set_id} for linking.")
+    return filter_set
 
 
 def match_filters_to_config(conn, filters, config_filters):
@@ -2183,7 +2254,7 @@ if __name__ == "__main__":
 # - Image descriptions
 # - Image PixelSizeX/Y/Z, TimeIncrement setzen
 # - Channel names
-# - FilterSets?? have they been created/linked?
+
 # - better print messages
 
 # UNRESOLVED:
