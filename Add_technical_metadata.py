@@ -530,13 +530,6 @@ def set_new_metadata(conn, script_params, config):
             # Persist objective links by saving children directly.
             instrument = _link_instrument_children_safe(conn, image_id, instrument, objectives, "Objective", update_service)
 
-            # select the objective for the image
-            # objective_setting = ObjectiveSettingsI()
-            # objective_setting.setObjective(objective)
-            # image_obj = image._obj
-            # image_obj.setObjectiveSettings(objective_setting)
-            # # check if the image_obj is needed back?!?!
-            # image_obj = update_service.saveAndReturnObject(image_obj)
 
         ##########
         # Filter #
@@ -874,19 +867,11 @@ def set_new_metadata(conn, script_params, config):
                     pixels.setTimeIncrement(time_increment)
                     update_service.saveObject(pixels)
                     metadata_added+=1
+                elif key == "Description":
+                    image_obj.setDescription(wrap(value))
+                    metadata_added+=1
                 elif key == "Objective":
-                    objective_setting = image_obj.getObjectiveSettings()
-                    objective_setting_id = objective_setting.getId()._val if objective_setting else None
-                    if not objective_setting:
-                        objective_setting = ObjectiveSettingsI()
-                        objective_setting = update_service.saveAndReturnObject(objective_setting)
-                        objective_setting_id = objective_setting.getId()._val
-                    # get ObjectiveSettings with a query to avoid stale-graph issues when linking the objective later
-                    # and get it loaded=True
-                    params = omero.sys.ParametersI()
-                    params.map = {"id": rlong(objective_setting_id)}
-                    query = "SELECT os FROM ObjectiveSettings os LEFT JOIN FETCH os.objective o WHERE os.id = :id"
-                    objective_setting = query_service.findByQuery(query, params)
+                    # get the matching Objective first
                     objective_config_id = str(value)
                     objective_id = matched_objectives.get(objective_config_id)
                     if objective_id is None:
@@ -897,9 +882,23 @@ def set_new_metadata(conn, script_params, config):
                     params.map = {"id": rlong(objective_id)}
                     query = "SELECT o FROM Objective o WHERE o.id = :id"
                     objective = query_service.findByQuery(query, params)
-                    objective_setting.setObjective(objective)
-                    objective_setting = update_service.saveAndReturnObject(objective_setting)
-                    image_obj.setObjectiveSettings(objective_setting)
+                    # get existing ObjectiveSettings or create new ones if none exist
+                    objective_setting = image_obj.getObjectiveSettings()
+                    objective_setting_id = objective_setting.getId()._val if objective_setting else None
+                    if not objective_setting:
+                        objective_setting = ObjectiveSettingsI()
+                        objective_setting.setObjective(objective)
+                        objective_setting = update_service.saveAndReturnObject(objective_setting)
+                        image_obj.setObjectiveSettings(objective_setting)
+                    else:
+                        # get ObjectiveSettings with Objective loaded and overwrite it
+                        params = omero.sys.ParametersI()
+                        params.map = {"id": rlong(objective_setting_id)}
+                        query = "SELECT os FROM ObjectiveSettings os JOIN FETCH os.objective WHERE os.id = :id"
+                        objective_setting = query_service.findByQuery(query, params)
+                        objective_setting.setObjective(objective)
+                        update_service.saveObject(objective_setting)
+                    
                     metadata_added+=1
             # save the changes
             update_service.saveObject(image_obj)
@@ -2250,12 +2249,15 @@ if __name__ == "__main__":
 # ToDos:
 # - check if I can remove the "Series Metadata" section from the original metadata GUI
 # - why is there a duplicate line "Serial number" for Microscope in the GUI???
-# - Dichro logic nochmal überprüfen, angelehnt an die Änderungen für Objectives, Detectors, Filters...
-# - Image descriptions
+# - Filter Error when on Overwrite with Maximum Sample
+# - Image descriptions ?!?!
 # - Image PixelSizeX/Y/Z, TimeIncrement setzen
 # - Channel names
+# - FilterSet and LightPath for Channels
 
 # - better print messages
+
+
 
 # UNRESOLVED:
 # - check logic for unnecessary savings of objects --> https://forum.image.sc/t/how-to-choose-an-update-strategy-for-omero-objects/119760/2

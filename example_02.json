@@ -60,7 +60,23 @@
 			"Image":{
 				"Name":"MyImage",
 				"Description":"This is a description of my image.",
-				"Objective":"0"
+				"Objective":"0",
+				"PhysicalSizeX":{
+					"Value":"0.325",
+					"Unit":"µm"
+				},
+				"PhysicalSizeY":{
+					"Value":"0.325",
+					"Unit":"µm"
+				},
+				"PhysicalSizeZ":{
+					"Value":"1.25",
+					"Unit":"µm"
+				},
+				"TimeIncrement":{
+					"Value":"1.5",
+					"Unit":"s"
+				}
 			},
 			"Microscope":{
 				"Manufacturer":"Light Inc.",
